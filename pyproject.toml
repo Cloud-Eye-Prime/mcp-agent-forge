@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "mcp-agent-forge"
+version = "0.1.0"
+description = "Dispatch AI coding agents (Claude Code, Copilot, OpenCode) as MCP tools"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Cloud-Eye Prime", email = "cloud-eye@proton.me"},
+]
+keywords = ["mcp", "claude", "copilot", "opencode", "ai", "agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = [
+    "fastmcp>=0.1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Cloud-Eye-Prime/mcp-agent-forge"
+Repository = "https://github.com/Cloud-Eye-Prime/mcp-agent-forge"
+
+[project.scripts]
+mcp-agent-forge = "server:mcp.run"
