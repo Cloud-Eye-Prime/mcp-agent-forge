@@ -2,22 +2,24 @@
 
 **Dispatch AI coding agents as MCP tools.** Fan out work to Claude Code, GitHub Copilot, and OpenCode from any MCP client -- Claude Desktop, your own orchestrator, or anything that speaks MCP.
 
+**Includes Bounded Plan safety** -- constrain what agents can touch before they execute.
+
 ```
 You (MCP Client)
     |
-    |-- forge_dispatch("claude_code", "refactor auth module", cwd="/my/project")
-    |       -> job_id: "forge-a1b2c3d4"
+    |-- forge_plan("add error handling", no_touch=["auth.py", ".env"])
+    |       -> preview: "Agent will touch 3 files, protect 2"
+    |
+    |-- forge_dispatch_plan("claude_code", "add error handling", ...)
+    |       -> job_id: "forge-a1b2c3d4" (bounded execution)
     |
     |-- forge_status("forge-a1b2c3d4")
-    |       -> status: "running", elapsed: 12.3s
-    |
-    |-- forge_status("forge-a1b2c3d4")
-            -> status: "complete", output: "Refactored 3 files..."
+            -> status: "complete", bounded: true
 ```
 
 ## Why?
 
-You're already talking to Claude Desktop (or another MCP host). You want to delegate coding tasks to specialized agents without leaving your conversation. Agent Forge gives your orchestrator hands.
+You're already talking to Claude Desktop (or another MCP host). You want to delegate coding tasks to specialized agents without leaving your conversation. Agent Forge gives your orchestrator hands -- and **Bounded Plans** make sure those hands don't break things.
 
 - **Claude Code** -- Agentic, multi-file, reads CLAUDE.md. Best for complex tasks. ~$0.01-0.40/task.
 - **GitHub Copilot CLI** -- Free with GitHub Pro. Great for structured analysis and read-only work.
@@ -72,62 +74,122 @@ Add to your Claude Desktop MCP config (`claude_desktop_config.json`):
 }
 ```
 
-Restart Claude Desktop. You now have four tools: `forge_dispatch`, `forge_status`, `forge_list`, and `forge_run`.
+Restart Claude Desktop. You now have seven tools available.
 
 ## Tools
 
-### `forge_dispatch(agent, task, cwd)`
+### Core Dispatch
 
-Fire-and-forget. Returns a `job_id` instantly. The agent runs in the background.
+| Tool | Description |
+|------|-------------|
+| `forge_dispatch` | Fire-and-forget dispatch. Returns job_id instantly. |
+| `forge_run` | Synchronous dispatch -- waits for result. Use for quick tasks. |
+| `forge_status` | Poll a running job for status and output. |
+| `forge_list` | List all jobs with their current status. |
+
+### Bounded Plan (Safety)
+
+| Tool | Description |
+|------|-------------|
+| `forge_plan` | Preview a constrained execution plan before dispatching. |
+| `forge_dispatch_plan` | Dispatch with boundaries -- file limits, no-touch patterns, verification. |
+
+## Bounded Plans
+
+The most dangerous thing about AI coding agents is giving them unbounded access. "Refactor the auth module" sounds simple -- until the agent rewrites your database schema, deletes your tests, and installs three new dependencies.
+
+**Bounded Plans solve this.** Before the agent executes, you define:
+
+- **`allowed_paths`** -- which files the agent may touch
+- **`no_touch`** -- which files are protected (auth, config, .env)
+- **`max_files`** -- hard cap on how many files can change
+- **`verification`** -- checks to run after execution
+- **`ground_rules`** -- additional constraints in plain language
+
+The agent receives a rewritten prompt that includes all constraints. It doesn't see "refactor the auth module" -- it sees "refactor the auth module, but ONLY touch these 3 files, NEVER touch auth.py or .env, and verify with py_compile when done."
+
+### Example: Safe Refactoring
 
 ```
-agent: "claude_code" | "copilot" | "opencode"
-task:  "Refactor the auth module to use JWT tokens"
-cwd:   "/path/to/your/project"
+# Step 1: Preview the plan
+forge_plan(
+    task="Add error handling to all API route handlers",
+    cwd="/home/me/myapp",
+    max_files=4,
+    allowed_paths=["src/routes/*.py", "src/middleware.py"],
+    no_touch=["src/auth.py", "src/database.py", ".env", "migrations/"],
+    verification=[
+        "python -m py_compile src/routes/users.py",
+        "python -m py_compile src/routes/orders.py",
+        "python -m pytest tests/ -x --tb=short"
+    ]
+)
+
+# Step 2: Review the constrained prompt, then execute
+forge_dispatch_plan(
+    agent="claude_code",
+    task="Add error handling to all API route handlers",
+    cwd="/home/me/myapp",
+    max_files=4,
+    allowed_paths=["src/routes/*.py", "src/middleware.py"],
+    no_touch=["src/auth.py", "src/database.py", ".env", "migrations/"],
+    verification=[
+        "python -m py_compile src/routes/users.py",
+        "python -m py_compile src/routes/orders.py",
+        "python -m pytest tests/ -x --tb=short"
+    ]
+)
 ```
 
-### `forge_status(job_id, tail_chars=4000)`
+### Default Ground Rules
 
-Poll a running job. Returns status, elapsed time, and the tail of the output.
+Every bounded plan automatically includes these constraints:
 
-### `forge_run(agent, task, cwd, timeout=180)`
+1. Do not modify any file not listed in allowed_paths
+2. Do not delete files unless explicitly asked
+3. Do not install new dependencies without mentioning it
+4. Verify your changes compile/parse before finishing
+5. If uncertain, explain what you would do instead of doing it
 
-Synchronous version -- dispatches and waits for the result. Use for quick tasks. For anything over 30 seconds, prefer `forge_dispatch` + `forge_status`.
-
-### `forge_list()`
-
-List all jobs and their statuses.
+You can add more with the `ground_rules` parameter.
 
 ## Usage Patterns
 
-### Pattern 1: Simple dispatch
+### Pattern 1: Simple dispatch (unbounded)
 
-Ask Claude Desktop: *"Use agent forge to have Claude Code fix the tests in my project at /home/me/myapp"*
+For low-risk tasks where you trust the agent:
 
-Claude Desktop will call `forge_dispatch("claude_code", "fix the failing tests", "/home/me/myapp")`, then poll `forge_status` until complete.
+```
+forge_dispatch("claude_code", "fix the typo in README.md", "/myapp")
+```
 
-### Pattern 2: Fan-out
+### Pattern 2: Bounded dispatch (safe)
+
+For anything touching production code:
+
+```
+forge_dispatch_plan(
+    agent="claude_code",
+    task="optimize the database query in user_service.py",
+    cwd="/myapp",
+    max_files=1,
+    allowed_paths=["src/services/user_service.py"],
+    no_touch=["src/models/", "src/auth/", "alembic/"],
+    verification=["python -m py_compile src/services/user_service.py"]
+)
+```
+
+### Pattern 3: Fan-out
 
 Dispatch multiple agents on different tasks simultaneously:
 
 ```
-forge_dispatch("claude_code", "refactor auth to use JWT", "/myapp")    -> job-1
-forge_dispatch("opencode", "add type hints to utils.py", "/myapp")     -> job-2
-forge_dispatch("copilot", "explain the database schema", "/myapp")     -> job-3
+forge_dispatch("claude_code", "refactor auth to use JWT", "/myapp")
+forge_dispatch("opencode", "add type hints to utils.py", "/myapp")
+forge_dispatch("copilot", "explain the database schema", "/myapp")
 ```
 
 Poll all three. Collect results. Synthesize.
-
-### Pattern 3: Agent comparison
-
-Send the same task to multiple agents and compare outputs:
-
-```
-forge_dispatch("claude_code", "review this PR for security issues", "/myapp")
-forge_dispatch("opencode", "review this PR for security issues", "/myapp")
-```
-
-Different models catch different things. Use the orchestrator (you + Claude Desktop) to synthesize.
 
 ### Pattern 4: Research then execute
 
@@ -135,9 +197,27 @@ Different models catch different things. Use the orchestrator (you + Claude Desk
 # Step 1: cheap read with OpenCode
 forge_run("opencode", "list all files that import auth_middleware", "/myapp")
 
-# Step 2: expensive execution with Claude Code
-forge_dispatch("claude_code", "refactor auth_middleware imports to use the new pattern shown in utils.py", "/myapp")
+# Step 2: bounded execution with Claude Code
+forge_dispatch_plan(
+    agent="claude_code",
+    task="update auth_middleware imports to use new pattern from utils.py",
+    cwd="/myapp",
+    max_files=3,
+    no_touch=["src/auth_middleware.py"],
+    verification=["python -m py_compile src/routes/api.py"]
+)
 ```
+
+### Pattern 5: Agent comparison
+
+Send the same task to multiple agents and compare:
+
+```
+forge_dispatch("claude_code", "review this PR for security issues", "/myapp")
+forge_dispatch("opencode", "review this PR for security issues", "/myapp")
+```
+
+Different models catch different things.
 
 ## Agent Comparison
 
@@ -149,15 +229,16 @@ forge_dispatch("claude_code", "refactor auth_middleware imports to use the new p
 
 ## Tips
 
-- **Always pass absolute paths** for `cwd`. Relative paths resolve from the server's working directory, which may not be what you expect.
-- **Poll every 10-30 seconds** for long tasks. Claude Code can take up to 5 minutes on complex multi-file operations.
-- **Check `forge_list()`** if you lose track of a job ID.
-- **Claude Code reads CLAUDE.md** -- if your project has one, it will follow those conventions automatically.
-- **Copilot may not write files** in headless mode (depends on your GitHub auth setup). Use it for analysis, not execution.
+- **Always pass absolute paths** for `cwd`. Relative paths resolve from the server's working directory.
+- **Use Bounded Plans for production code.** Unbounded dispatch is fine for exploration and analysis. Use `forge_dispatch_plan` when changes matter.
+- **Poll every 10-30 seconds** for long tasks. Claude Code can take up to 5 minutes.
+- **Claude Code reads CLAUDE.md** -- if your project has one, the agent follows those conventions.
+- **Copilot may not write files** in headless mode. Use it for analysis, not execution.
+- **The `no_touch` list is your safety net.** Always protect auth, config, env files, and database migrations.
 
 ## Cloud-Eye LXR-5 (Optional Cloud Brain)
 
-Agent Forge gives your orchestrator hands. **[Cloud-Eye LXR-5](https://github.com/Cloud-Eye-Prime)** gives it a brain -- persistent memory, workspace isolation, 20-tool agent loops, Wu Xing thermodynamic routing, and institutional knowledge that accumulates across sessions.
+Agent Forge gives your orchestrator hands. **[Cloud-Eye LXR-5](https://github.com/Cloud-Eye-Prime)** gives it a brain -- persistent memory, workspace isolation, 20-tool agent loops, thermodynamic routing, and institutional knowledge that accumulates across sessions.
 
 If you outgrow stateless agent dispatch and want agents that remember, learn, and coordinate -- check out Cloud-Eye.
 
