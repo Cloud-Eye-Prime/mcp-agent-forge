@@ -174,6 +174,12 @@ Settings: `--projects` / `THREAD_INDEX_PROJECTS` (transcript roots), `--db` / `T
 
 **The practice:** [skills/zikr/SKILL.md](skills/zikr/SKILL.md) is a skill for the agent. Query the index at four moments: before saying "I can't find it"; when your memory and the agent's differ; before a decision that may repeat or contradict a past ruling; and right after a compaction. Cite the turn and date, then re-verify the present before acting. Copy the folder into `~/.claude/skills/` (or your project's `.claude/skills/`) to install it.
 
+## The queue auditor and the anti-drift loop
+
+On a long project, requests fall out of view: never done, done narrower than asked, or quietly pushed back. [skills/auditor/SKILL.md](skills/auditor/SKILL.md) sets up a **queue auditor**: a read-only `multi_turn` forge thread that keeps a ledger of your own words, audits at stage boundaries against the queue and the actual commits, and writes findings ranked HIGH, MED and LOW. It never edits code and never dispatches. Any deprioritized request needs your quoted approval.
+
+[docs/ANTI_DRIFT_LOOP.md](docs/ANTI_DRIFT_LOOP.md) runs zikr and the auditor together under Claude Code's `/loop`. On each tick the orchestrator returns to your words at the four moments and checks its jobs; at each stage boundary it resumes the auditor and acts on HIGH findings first. The guide includes a worked `/loop` prompt, wake cadence advice, and a stop rule.
+
 ## Configuration reference
 
 | Variable | Purpose |
