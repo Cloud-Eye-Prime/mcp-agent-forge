@@ -42,6 +42,11 @@ A rewrite around what long-running use taught. The server is now a package
   (`tools/thread_index_hook.py`).
 - **The zikr skill** (`skills/zikr/SKILL.md`). When and how an agent should
   query the index.
+- **The auditor skill** (`skills/auditor/SKILL.md`). A read-only multi-turn
+  agent that keeps a ledger of the human's words and audits, at stage
+  boundaries, that no request was dropped or quietly deprioritized.
+- **The anti-drift loop** (`docs/ANTI_DRIFT_LOOP.md`). zikr and the auditor
+  together under Claude Code's `/loop`, with a worked prompt and a stop rule.
 - **Tests.** A pytest suite, including a fake Claude CLI for end-to-end
   worker tests and a scrub test that keeps personal data out of the repo.
 

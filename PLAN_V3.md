@@ -55,6 +55,8 @@ built on `release/v3`.
 | Bounded plans (from v2) | `plan.py` |
 | Transcript index with secret scrub, and its Stop hook | `tools/thread_index.py`, `tools/thread_index_hook.py` |
 | The zikr recall practice | `skills/zikr/SKILL.md` |
+| The queue auditor (read-only guard of the human's asks) | `skills/auditor/SKILL.md` |
+| zikr + auditor under `/loop` for long projects | `docs/ANTI_DRIFT_LOOP.md` |
 | Tests, including a fake Claude CLI and a scrub test | `tests/` |
 
 ## Out (left behind, and why)
