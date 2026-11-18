@@ -178,9 +178,9 @@ Settings: `--projects` / `THREAD_INDEX_PROJECTS` (transcript roots), `--db` / `T
 
 ## The queue auditor and the anti-drift loop
 
-On a long project, requests fall out of view: never done, done narrower than asked, or quietly pushed back. [skills/auditor/SKILL.md](skills/auditor/SKILL.md) sets up a **queue auditor**: a read-only `multi_turn` forge thread that keeps a ledger of your own words, audits at stage boundaries against the queue and the actual commits, and writes findings ranked HIGH, MED and LOW. It never edits code and never dispatches. Any deprioritized request needs your quoted approval.
+On a long project, requests fall out of view: never done, done narrower than asked, or quietly pushed back. [skills/auditor/SKILL.md](skills/auditor/SKILL.md) sets up a **queue auditor**: a read-only forge agent that keeps a ledger of your own words, audits at stage boundaries against the queue and the actual commits, and writes findings ranked HIGH, MED and LOW. Each audit is a fresh session whose memory lives in files, because a long resumed thread grows costly and drifts. It never edits code and never dispatches. Any deprioritized request needs your quoted approval.
 
-[docs/ANTI_DRIFT_LOOP.md](docs/ANTI_DRIFT_LOOP.md) runs zikr and the auditor together under Claude Code's `/loop`. On each tick the orchestrator returns to your words at the four moments and checks its jobs; at each stage boundary it resumes the auditor and acts on HIGH findings first. The guide includes a worked `/loop` prompt, wake cadence advice, and a stop rule.
+[docs/ANTI_DRIFT_LOOP.md](docs/ANTI_DRIFT_LOOP.md) runs zikr and the auditor together under Claude Code's `/loop`. On each tick the orchestrator returns to your words at the four moments and checks its jobs; at each stage boundary it runs a fresh audit and acts on HIGH findings first. The guide includes a worked `/loop` prompt, wake cadence advice, and a stop rule.
 
 ## Configuration reference
 

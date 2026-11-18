@@ -1,6 +1,6 @@
 ---
 name: auditor
-description: Set up and run a QUEUE AUDITOR -- a long-lived, read-only agent (a forge multi_turn session) whose one job is to make sure the human's requests are not lost or quietly deprioritized. It keeps a ledger of the human's own words, audits at stage boundaries against the queue and the actual work, and writes AUDIT files with HIGH, MED and LOW findings. Use on any project long enough that asks can fall out of view.
+description: Set up and run a QUEUE AUDITOR -- a read-only agent, started fresh for each audit, whose one job is to make sure the human's requests are not lost or quietly deprioritized. Its memory lives in files (a charter, a ledger of the human's own words, an unfinished-work ledger, the newest AUDIT file), not in a long thread. It audits at stage boundaries against the queue and the actual work, and writes AUDIT files with HIGH, MED and LOW findings. Use on any project long enough that asks can fall out of view.
 ---
 
 # The queue auditor
@@ -21,22 +21,61 @@ report every gap.** It builds nothing.
    - `AUDITOR_CHARTER.md` -- this role, written for your project (copy the
      sections below and fill in the sources).
    - `HUMAN_WORDS_LEDGER.md` -- the ledger (template below).
-2. **Dispatch the auditor once, as a resumable, read-only thread:**
+2. **Dispatch a FRESH, read-only auditor for each audit** (one-shot, no
+   `multi_turn`):
 
    ```
-   forge_dispatch(agent="claude_code", cwd="<your-repo>", multi_turn=True,
-                  label="queue-auditor", mode="review",
+   forge_dispatch(agent="claude_code", cwd="<your-repo>", label="queue-auditor",
+                  mode="review", model="sonnet", effort="medium", max_budget_usd=<cap>,
                   allowed_tools=["Read", "Grep", "Glob", "Bash(git log:*)", "Bash(git show:*)",
                                  "Write(records/AUDIT_*)", "Edit(records/HUMAN_WORDS_LEDGER.md)"],
                   task="You are the queue auditor. Read records/AUDITOR_CHARTER.md and follow it. "
-                       "First turn: build the ledger from the human's words, then write the first audit.")
+                       "Audit what changed since the 'Last audited' line in the ledger.")
    ```
 
    `allowed_tools` is what makes it read-only; `mode="review"` alone only
-   instructs. A resumed turn keeps the thread's tool list.
-3. **Resume it at stage boundaries:**
-   `forge_resume(<newest auditor job id>, "audit now. Since last audit: <what landed>")`.
-   Find the thread with `forge_sessions(label="queue-auditor")`.
+   instructs.
+3. **Run it at stage boundaries.** Dispatch a new job each time. Do NOT
+   `forge_resume` an old auditor thread: see the lessons below. You may say
+   in the task text what landed since the last audit, but the files are its
+   memory.
+
+## Lessons from running it
+
+1. **A long-lived resumable auditor gets wasteful.** Each resumed turn
+   re-reads its whole, growing history. In practice the cost per audit roughly
+   doubled over four turns, for no better findings.
+2. **It also drifts.** One such auditor reported a change as "not landed"
+   because it checked only a remote, while the repo the change landed in had
+   no remote at all. Verify a landing in the LOCAL repo (local `git log`, or
+   the project's own landing record), never only a remote.
+3. **The better shape is a fresh session per audit.** Memory lives in
+   files, not in context: the charter, the human's words ledger, an
+   unfinished-work ledger, and the newest AUDIT file. Each audit reads only
+   what changed since the last one plus the open ledger rows.
+
+## The cheaper shape: audit pack + one batch call
+
+This is a pattern, not a tool shipped in this repository. Code can gather the
+facts deterministically, so the model only has to judge them.
+
+1. **Build an audit pack with code (no model cost).** One text file holding:
+   - the human's words since the last audit (from the thread index);
+   - the queue or status log since then;
+   - the open rows of the human's words ledger and the unfinished-work ledger;
+   - the local git facts per repo (recent commits, branches, uncommitted
+     state);
+   - the jobs running now.
+
+   Cap its size; when over the cap, truncate the oldest material first.
+2. **Make ONE batch call** to a strong model, at batch prices, with the
+   charter and the pack. It returns the AUDIT text plus any new ledger rows in
+   a fenced block.
+3. **A fetch step** appends those rows to the ledger (append-only; it never
+   rewrites a row), saves the AUDIT file, and routes HIGH findings to the
+   orchestrator's mailbox or inbox.
+4. **Fallback:** if no batch route is available, use a fresh forge session as
+   in Setup.
 
 ## The charter (generalize for your project)
 
@@ -115,11 +154,13 @@ ONE suggested action that restores it.
 - Put HIGH items in front of the human at their next message.
 
 ### Natural limits
+- **One turn per audit.** Each audit is one fresh turn with a time and a cost
+  budget; it ends when the AUDIT file is written.
 - **Cadence:** after each stage boundary or landing batch, and at most every
   2 hours while work runs; once at the human's first message of the day.
   Never mid-stage.
 - **Cost:** a cheap model is usually enough (`model="sonnet"` or `"haiku"`,
-  `effort="low"` or `"medium"`); cap each turn with `max_budget_usd`; watch it
+  `effort="low"` or `"medium"`); cap each audit with `max_budget_usd`; watch it
   with `forge_cost_report(group_by="label")`.
 - **Scope:** one auditor per project. It reads; it does not grow into a
   second orchestrator.

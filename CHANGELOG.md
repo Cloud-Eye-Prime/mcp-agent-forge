@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.0.1
+
+Docs only.
+
+### Changed
+- **Auditor guidance.** Running the queue auditor on a long project showed a
+  long-lived resumable session is wasteful (each turn re-reads its growing
+  history; cost per audit roughly doubled over four turns) and drifts (it
+  judged a landing by a remote alone). The skill and the anti-drift guide now
+  recommend a fresh read-only session per audit with memory in files, and
+  describe a cheaper pattern: code builds an audit pack, one batch call
+  judges it, a fetch step appends the ledger rows. The pattern is described,
+  not shipped as a tool.
+
 ## 3.0.0
 
 A rewrite around what long-running use taught. The server is now a package

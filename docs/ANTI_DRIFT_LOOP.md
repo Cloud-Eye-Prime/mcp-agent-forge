@@ -34,9 +34,9 @@ agent can run for a long time without drifting:
    (`examples/claude-settings-stop-hook.json`).
 3. Install the two skills: copy `skills/zikr` and `skills/auditor` into
    `~/.claude/skills/` (or the project's `.claude/skills/`).
-4. Start the auditor thread as described in the auditor skill
-   (`multi_turn=True`, `label="queue-auditor"`, read-only `allowed_tools`), and
-   write the project's stage list somewhere the loop can read it (for example
+4. Set up the auditor as described in the auditor skill (a read-only
+   dispatch, started fresh for each audit; its memory is the charter and the
+   ledger files), and write the project's stage list somewhere the loop can read it (for example
    `PLAN.md` with one line per stage).
 
 ## Each tick
@@ -52,8 +52,8 @@ prompt like the one below. Every tick does three things:
    finished; verify a finished job's work with `forge_hand_report` or the
    diff, not its own summary. Relay results to the human in a few lines.
 3. **At a stage boundary** (a stage's work landed, or a stage was abandoned),
-   resume the auditor and act on its HIGH findings before starting the next
-   stage. Never resume it mid-stage.
+   run a fresh audit and act on its HIGH findings before starting the next
+   stage. Never audit mid-stage.
 
 ## Worked example
 
@@ -65,9 +65,9 @@ Each tick:
    and cite the turn and date before acting.
 2. forge_list; for each finished job, forge_status and verify its branch with
    forge_hand_report. Tell me in 3 lines what landed and what failed.
-3. If a stage in PLAN.md just finished: forge_sessions(label="queue-auditor"), then
-   forge_resume(<newest id>, "audit now. Landed since last audit: <list>"). When the
-   audit returns, act on every HIGH finding first and show me the HIGH and MED lines.
+3. If a stage in PLAN.md just finished: dispatch a FRESH read-only auditor per the
+   auditor skill (task: "audit now; landed since last audit: <list>"); do not resume an
+   old audit thread. When the audit returns, act on every HIGH finding first and show me the HIGH and MED lines.
 4. Otherwise dispatch the next task of the current stage (multi_turn=True), at most
    two jobs running at once.
 Never reorder my requests without my quoted approval.
@@ -84,7 +84,7 @@ Wake for the thing being waited on, not on a timer:
 - **Waiting on something the harness cannot see** (CI, a deploy) -- wake about
   when it should be done: one check at 8 minutes beats eight checks at 1.
 - **Nothing running, nothing pending** -- 20-30 minutes, or stop.
-- **The auditor** runs on stage boundaries, not on ticks. A tick that resumes
+- **The auditor** runs on stage boundaries, not on ticks. A tick that runs
   it every time spends money and finds half-finished stages it then reports as
   lost.
 
