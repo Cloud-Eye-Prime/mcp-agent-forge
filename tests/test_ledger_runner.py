@@ -230,3 +230,52 @@ def test_cli_candidates_honour_the_pin(monkeypatch):
     assert R.claude_candidates() == [["/opt/bin/claude"]]
     monkeypatch.delenv("FORGE_CLAUDE_BIN")
     assert R.claude_candidates()[-1] == ["claude"]
+
+
+# --------------------------------------------------------------------------- Windows npm shims
+
+def _shim(tmp_path, target_rel, with_node=False):
+    """A minimal npm-style .cmd shim naming ``target_rel`` (backslash form), and its target file."""
+    shim = tmp_path / "tool.cmd"
+    shim.write_text('@ECHO off\r\n"%_prog%"  "%dp0%' + chr(92) + target_rel + '" %*\r\n')
+    target = tmp_path.joinpath(*target_rel.split(chr(92)))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("")
+    if with_node:
+        (tmp_path / "node.exe").write_text("")
+    return str(shim), str(target)
+
+
+def test_a_shim_naming_an_exe_runs_the_exe_directly(tmp_path):
+    shim, target = _shim(tmp_path, chr(92).join(["node_modules", "@scope", "pkg", "bin", "tool.exe"]))
+    assert R.unshim(shim) == [target]
+
+
+def test_a_shim_naming_a_script_runs_it_with_node(tmp_path):
+    shim, target = _shim(tmp_path, chr(92).join(["node_modules", "pkg", "bin", "tool"]), with_node=True)
+    assert R.unshim(shim) == [str(tmp_path / "node.exe"), target]
+
+
+def test_a_resolved_shim_never_goes_through_the_shell(tmp_path, monkeypatch):
+    monkeypatch.setattr(R, "IS_WINDOWS", True)
+    shim, target = _shim(tmp_path, chr(92).join(["node_modules", "pkg", "tool.exe"]))
+    argv, shell, refusal = R.resolve_argv([shim, "-p", "line one\nline two & echo pwned"])
+    assert argv == [target, "-p", "line one\nline two & echo pwned"]
+    assert shell is False and refusal is None
+
+
+def test_an_unresolvable_shim_refuses_cmd_syntax_and_line_breaks(tmp_path, monkeypatch):
+    monkeypatch.setattr(R, "IS_WINDOWS", True)
+    shim = tmp_path / "odd.cmd"
+    shim.write_text("@echo off\r\nsomething else %*\r\n")
+    for bad in ("two\nlines", "a & b", "100%", 'say "hi"', "x | y"):
+        _argv, _shell, refusal = R.resolve_argv([str(shim), "-p", bad])
+        assert refusal and "cmd" in refusal, bad
+    argv, shell, refusal = R.resolve_argv([str(shim), "--version"])
+    assert shell is True and refusal is None
+    res = asyncio.run(R.run_agent([str(shim), "-p", "a & b"], timeout=5))
+    assert not res["success"] and "refusing" in res["stderr"]
+
+
+def test_non_shims_pass_through_untouched():
+    assert R.resolve_argv(["python", "-c", "x"]) == (["python", "-c", "x"], False, None)

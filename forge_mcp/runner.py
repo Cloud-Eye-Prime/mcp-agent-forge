@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import sys
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import job_object
 from .models import normalise_effort, resolve_claude_model
@@ -65,33 +66,14 @@ def timeout_help(default: int = DEFAULT_TIMEOUT, ceiling: int = MAX_TIMEOUT,
 
 # --------------------------------------------------------------------------- CLI discovery
 
-def _npm_native(shim_name: str, package_exe: str) -> List[List[str]]:
-    """The native binary inside an npm package, found next to its .cmd shim on PATH.
-
-    Derived from wherever npm put the shim, so a custom npm prefix works and
-    no install location is assumed.
-    """
-    shim = shutil.which(shim_name + ".cmd")
-    if not shim:
-        return []
-    exe = os.path.join(os.path.dirname(shim), "node_modules", *package_exe.split("/"))
-    return [[exe]] if os.path.isfile(exe) else []
-
-
 def claude_candidates() -> List[List[str]]:
-    """Claude Code CLI candidates, best first. FORGE_CLAUDE_BIN overrides.
+    """Claude Code CLI candidates. FORGE_CLAUDE_BIN overrides.
 
-    On Windows the native launcher (bin/claude.exe) is preferred: it captures
-    stdout cleanly under asyncio, where the .cmd shim may not.
+    On Windows the npm shim resolves (see unshim) to the native launcher
+    bin/claude.exe, which captures stdout cleanly under asyncio.
     """
     pinned = os.environ.get("FORGE_CLAUDE_BIN", "").strip()
-    if pinned:
-        return [[pinned]]
-    cands: List[List[str]] = []
-    if IS_WINDOWS:
-        cands += _npm_native("claude", "@anthropic-ai/claude-code/bin/claude.exe")
-    cands.append(["claude"])
-    return cands
+    return [[pinned]] if pinned else [["claude"]]
 
 
 def opencode_candidates() -> List[List[str]]:
@@ -108,14 +90,63 @@ def copilot_candidates() -> List[List[str]]:
     return [["copilot"], ["gh", "copilot", "--"]]
 
 
-def _shell_line(args: List[str]) -> str:
-    """A ``cmd /c`` line for a .cmd/.bat shim, quoting arguments with spaces or quotes."""
-    quoted = ['"%s"' % a.replace('"', '\\"') if (" " in a or '"' in a) else a for a in args]
-    return "cmd /c " + " ".join(quoted)
+#: npm's Windows shims end with the real target: "%dp0%\node_modules\...\<target>" %*
+_SHIM_TARGET = re.compile(r'"%dp0%[\\/](node_modules[^"]+)"')
+#: Characters cmd.exe acts on even inside quotes, plus the line breaks that end a cmd line.
+_CMD_UNSAFE = re.compile(r'[\r\n"%!^&|<>]')
 
 
 def _is_shim(exe: str) -> bool:
     return IS_WINDOWS and exe.lower().endswith((".cmd", ".bat"))
+
+
+def unshim(path: str) -> Optional[List[str]]:
+    """The argv prefix an npm .cmd shim would run, so the target runs WITHOUT cmd.exe.
+
+    Through ``cmd /c`` a prompt is re-parsed by the shell: a newline ends the
+    command (a multi-line task arrives cut short) and ``& | > %`` act as shell
+    syntax. npm shims name their target: a native .exe, or a JS file run by
+    node (the shim's own node.exe if present, else node on PATH). None when the
+    shim cannot be read or names no target.
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read(8192)
+    except OSError:
+        return None
+    found = _SHIM_TARGET.findall(text)
+    if not found:
+        return None
+    target = os.path.join(os.path.dirname(path), *re.split(r"[\\/]", found[-1]))
+    if not os.path.isfile(target):
+        return None
+    if target.lower().endswith(".exe"):
+        return [target]
+    local_node = os.path.join(os.path.dirname(path), "node.exe")
+    node = local_node if os.path.isfile(local_node) else shutil.which("node")
+    return [node, target] if node else None
+
+
+def _shell_line(args: List[str]) -> str:
+    """A ``cmd /c`` line for a shim that could not be resolved (arguments already checked safe)."""
+    return "cmd /c " + " ".join('"%s"' % a if " " in a else a for a in args)
+
+
+def resolve_argv(args: List[str]) -> Tuple[List[str], bool, Optional[str]]:
+    """(argv, needs_shell, refusal). A Windows shim is replaced by its target when possible;
+    otherwise it may run through cmd only if no argument contains cmd syntax or a line break."""
+    if not args or not _is_shim(args[0]):
+        return list(args), False, None
+    direct = unshim(args[0])
+    if direct:
+        return direct + list(args[1:]), False, None
+    if any(_CMD_UNSAFE.search(a) for a in args[1:]):
+        return list(args), True, (
+            "refusing to pass this task through cmd.exe: %s is a .cmd/.bat shim this forge could "
+            "not resolve, and the task contains a line break or one of \" %% ! ^ & | < > that "
+            "cmd would treat as syntax. Point the FORGE_*_BIN variable at the real executable."
+            % os.path.basename(args[0]))
+    return list(args), True, None
 
 
 async def detect_cli(candidates: List[List[str]], probe_flag: str = "--version") -> Optional[List[str]]:
@@ -128,9 +159,13 @@ async def detect_cli(candidates: List[List[str]], probe_flag: str = "--version")
         found = shutil.which(cmd_base[0])
         if not (found or os.path.isfile(cmd_base[0])):
             continue
-        # A bare name becomes its full path, so a Windows .cmd shim is recognised
-        # (and run through cmd /c) here and by run_agent later.
+        # A bare name becomes its full path; a Windows .cmd shim becomes its
+        # target, so later runs never go through cmd.exe.
         cmd_base = [found or cmd_base[0]] + list(cmd_base[1:])
+        if _is_shim(cmd_base[0]):
+            direct = unshim(cmd_base[0])
+            if direct:
+                cmd_base = direct + cmd_base[1:]
         exe = cmd_base[0]
         try:
             if _is_shim(exe):
@@ -256,8 +291,11 @@ async def run_agent(args: List[str], cwd: Optional[str] = None, timeout: int = D
     """
     env = agent_env(timeout, env_override)
     start = time.time()
+    args, needs_shell, refusal = resolve_argv(args)
+    if refusal:
+        return _fail(refusal)
     try:
-        if args and _is_shim(args[0]):
+        if needs_shell:
             proc = await asyncio.create_subprocess_shell(
                 _shell_line(args), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.DEVNULL, cwd=cwd, env=env, limit=STREAM_READER_LIMIT)
