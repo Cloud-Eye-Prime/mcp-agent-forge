@@ -1031,3 +1031,25 @@ def test_scrub_is_idempotent_on_lines_joined_after_scrubbing():
     joined = "\n".join(lines)
     assert TI.scrub(joined) == joined
     assert "Bash: run the tests" in joined
+
+
+def test_scrub_hides_the_shapes_an_independent_review_found_missing():
+    pw = "hunter" + "2secret"
+    cases = [
+        "curl -u admin:" + pw + " http://localhost",
+        "git clone https://bob:" + pw + "@code.example/o/r.git",
+        "mysqldump --password " + pw,
+        "tool --passwd=" + pw,
+        "export DB" + "PASS=" + pw,
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIE" + "x" * 40 + "\n-----END RSA PRIVATE KEY-----",
+        "key AI" + "za" + "B" * 35,
+        "token np" + "m_" + "c" * 36,
+        "token gl" + "pat-" + "d" * 20,
+        "id AS" + "IA" + "E" * 16,
+    ]
+    for text in cases:
+        out = TI.scrub(text)
+        assert "<hidden>" in out, text
+        assert pw not in out and "x" * 40 not in out, text
+    assert TI.scrub("git push -u origin main") == "git push -u origin main"
+    assert TI.scrub("see https://code.example/o/r.git") == "see https://code.example/o/r.git"

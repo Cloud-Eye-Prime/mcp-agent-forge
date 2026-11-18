@@ -131,6 +131,21 @@ _SECRET_PATTERNS: List["re.Pattern[str]"] = [
     # any 40+ character mixed-case run with a digit, not inside a path
     re.compile(r"(?<![A-Za-z0-9_\-/\\.])(?=[A-Za-z0-9_\-]*[A-Z])(?=[A-Za-z0-9_\-]*[a-z])(?=[A-Za-z0-9_\-]*\d)"
                r"[A-Za-z0-9_\-]{40,}(?![A-Za-z0-9_\-])"),
+    # the password in ANY scheme://user:password@host URL (git remotes, HTTP), not only databases
+    re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]*://[^:\s/@]+:)[^@\s/]+(@)"),
+    # a PEM private key block, whole (to its END line, or to the end of the text when cut)
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"),
+    # cloud API keys, package-registry and code-host tokens, temporary cloud key ids
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"),
+    re.compile(r"\bnpm_[A-Za-z0-9]{30,}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"\bASIA[0-9A-Z]{16}\b"),
+    # --password value, --passwd=value
+    re.compile(r"(?i)(--pass(?:word|wd)?[ =])\S+"),
+    # curl -u user:password
+    re.compile(r"((?:^|\s)-u[ \t]+[^:\s]+:)\S+"),
+    # an upper-case *PASS=value environment assignment
+    re.compile(r"\b([A-Z0-9_]*PASS[ \t]*=[ \t]*)\S+"),
 ]
 _REMINDER = re.compile(r"<system-reminder[^>]*>.*?</system-reminder[^>]*>", re.S)
 _TAGGED = re.compile(r"<(task-notification|cross-session-message|command-[a-z-]+|local-command-[a-z-]+)[^>]*>.*?</\1>",
