@@ -13,6 +13,8 @@ This is MCP Agent Forge -- an MCP server that dispatches AI coding agents.
 - `server.py` -- compatibility entry point for v2 client configs.
 - `tools/thread_index.py`, `tools/thread_index_hook.py` -- the transcript index and its Stop hook.
 - `skills/zikr/SKILL.md` -- the recall practice that uses the index.
+- `skills/auditor/SKILL.md` -- how to set up a read-only queue auditor.
+- `docs/ANTI_DRIFT_LOOP.md` -- zikr and the auditor in tandem with /loop.
 - `tests/` -- pytest suite; `tests/test_scrub.py` keeps personal data out of the repo.
 
 ## Rules

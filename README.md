@@ -22,6 +22,8 @@ pip install git+https://github.com/Cloud-Eye-Prime/mcp-agent-forge.git
 # or, from a checkout:  pip install -e ".[dev]"
 ```
 
+The pip package ships the server (`forge_mcp`) only. The thread index (`tools/`), the skills (`skills/`) and the docs (`docs/`) live in the repository: clone it, or copy those files into your project.
+
 Agent CLIs (install the ones you want):
 
 ```bash
