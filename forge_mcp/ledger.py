@@ -18,13 +18,15 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 #: Ledger keys copied from a job dict as they are.
 _COPIED = ("job_id", "session_id", "resumed_from", "working_directory", "label",
            "agent", "profile", "effort", "mode", "status", "stop_reason", "cost_usd",
-           "num_turns", "duration_ms", "usage_source", "base_label", "turn")
+           "num_turns", "duration_ms", "usage_source", "base_label", "turn",
+           "allowed_tools", "max_budget_usd", "append_system_prompt")
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
               "cache_creation_input_tokens")
 GROUP_KEYS = ("model", "profile", "effort", "mode", "stop_reason", "label", "agent", "status")
@@ -69,7 +71,8 @@ def record_spend(job: Dict[str, Any], path: Optional[str] = None) -> bool:
             fh.write(json.dumps(row) + "\n")
         return True
     except (OSError, TypeError, ValueError) as exc:
-        print("[forge] ledger write failed: %s" % exc, flush=True)
+        # stderr, never stdout: stdout is the MCP stdio channel.
+        print("[forge] ledger write failed: %s" % exc, file=sys.stderr, flush=True)
         return False
 
 
@@ -319,7 +322,7 @@ def finalize_job_ledger(job: Dict[str, Any], raw_stdout: str = "", path: Optiona
             job["stop_reason"] = job.get("status")
     except (ValueError, TypeError, AttributeError, KeyError) as exc:
         # The row is still written: a ledger gap is worse than a row without usage.
-        print("[forge] ledger finalize parse failed: %s" % exc, flush=True)
+        print("[forge] ledger finalize parse failed: %s" % exc, file=sys.stderr, flush=True)
     record_spend(job, path)
     job["ledger_written"] = True
     return True

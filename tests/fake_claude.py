@@ -2,7 +2,8 @@
 
   claude --version            -> prints a version, exit 0
   claude auth status          -> prints FAKE_AUTH_JSON (default: a subscription login)
-  claude --print <prompt> ... -> appends argv to FAKE_ARGV_FILE (one JSON line), then emits
+  claude --print ...          -> reads the task from stdin, appends argv and task to
+                                 FAKE_ARGV_FILE (one JSON line), then emits
                                  stream-json: system init, one assistant message, a result.
                                  FAKE_SLEEP=<s> sleeps before the result (to force a timeout);
                                  FAKE_NO_RESULT=1 never emits the result event.
@@ -22,11 +23,12 @@ def main() -> int:
         print(os.environ.get("FAKE_AUTH_JSON") or json.dumps(
             {"loggedIn": True, "authMethod": "claude.ai", "email": "user@example.com"}))
         return 0
+    prompt = sys.stdin.read()
     argv_file = os.environ.get("FAKE_ARGV_FILE")
     if argv_file:
         with open(argv_file, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"argv": args, "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
-                                 "cwd": os.getcwd()}) + "\n")
+                                 "cwd": os.getcwd(), "prompt": prompt}) + "\n")
     model = args[args.index("--model") + 1] if "--model" in args else "fake-default-model"
     events = [
         {"type": "system", "subtype": "init", "model": model, "session_id": "s1"},

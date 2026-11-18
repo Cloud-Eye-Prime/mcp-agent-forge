@@ -142,16 +142,16 @@ def test_the_finished_view_returns_the_answer_not_the_stream():
 
 
 def test_one_shot_by_default_and_session_flags_are_exclusive():
-    args = R.build_claude_args(["claude"], "p")
+    args = R.build_claude_args(["claude"])
     assert "--no-session-persistence" in args and "--session-id" not in args
-    args = R.build_claude_args(["claude"], "p", session_id="s")
+    args = R.build_claude_args(["claude"], session_id="s")
     assert args[args.index("--session-id") + 1] == "s" and "--no-session-persistence" not in args
-    args = R.build_claude_args(["claude"], "p", session_id="s", resume_session_id="r")
+    args = R.build_claude_args(["claude"], session_id="s", resume_session_id="r")
     assert args[args.index("--resume") + 1] == "r" and "--session-id" not in args
 
 
 def test_model_effort_tools_and_budget_reach_the_command_line():
-    args = R.build_claude_args(["claude"], "p", model="opus", effort="High",
+    args = R.build_claude_args(["claude"], model="opus", effort="High",
                                allowed_tools=["Read", "Grep"], max_budget_usd=2.0,
                                append_system_prompt="be brief")
     assert args[args.index("--model") + 1].startswith("claude-opus-")
@@ -159,9 +159,9 @@ def test_model_effort_tools_and_budget_reach_the_command_line():
     assert args.count("--allowedTools") == 2 and "--dangerously-skip-permissions" not in args
     assert args[args.index("--max-budget-usd") + 1] == "2.0"
     assert args[args.index("--append-system-prompt") + 1] == "be brief"
-    assert "--model" not in R.build_claude_args(["claude"], "p")
+    assert "--model" not in R.build_claude_args(["claude"])
     with pytest.raises(ValueError):
-        R.build_claude_args(["claude"], "p", effort="turbo")
+        R.build_claude_args(["claude"], effort="turbo")
 
 
 def test_the_bg_wait_ceiling_follows_the_job_timeout():

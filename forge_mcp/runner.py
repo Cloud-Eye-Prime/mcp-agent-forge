@@ -93,7 +93,7 @@ def copilot_candidates() -> List[List[str]]:
 #: npm's Windows shims end with the real target: "%dp0%\node_modules\...\<target>" %*
 _SHIM_TARGET = re.compile(r'"%dp0%[\\/](node_modules[^"]+)"')
 #: Characters cmd.exe acts on even inside quotes, plus the line breaks that end a cmd line.
-_CMD_UNSAFE = re.compile(r'[\r\n"%!^&|<>]')
+_CMD_UNSAFE = re.compile(r'[\r\n"%!^&|<>()]|[^\x00-\x7f]')
 
 
 def _is_shim(exe: str) -> bool:
@@ -194,7 +194,7 @@ async def detect_cli(candidates: List[List[str]], probe_flag: str = "--version")
 
 # --------------------------------------------------------------------------- argv
 
-def build_claude_args(cli_base: List[str], prompt: str, *,
+def build_claude_args(cli_base: List[str], *,
                       model: Optional[str] = None,
                       allowed_tools: Optional[List[str]] = None,
                       append_system_prompt: Optional[str] = None,
@@ -209,11 +209,16 @@ def build_claude_args(cli_base: List[str], prompt: str, *,
     with neither, the agent runs with --dangerously-skip-permissions (full
     autonomy inside the work jail), the forge's long-standing default.
 
+    The task is NOT in argv: run_agent pipes it on stdin. In argv a task that
+    begins with "-" is parsed as an option (a bulleted task fails; a task that
+    IS a flag changes the posture), and Windows caps a command line at about
+    32k characters.
+
     Sessions: naming (--session-id) or resuming (--resume) a session is what
     makes a job continuable. Either one replaces --no-session-persistence;
     passing both would produce a session id that names nothing.
     """
-    args = list(cli_base) + ["--print", prompt, "--output-format", "stream-json", "--verbose"]
+    args = list(cli_base) + ["--print", "--output-format", "stream-json", "--verbose"]
     if permission_mode:
         args += ["--permission-mode", permission_mode]
     for tool in allowed_tools or []:
@@ -283,8 +288,11 @@ def _fail(stderr: str, elapsed: float = 0.0) -> Dict[str, object]:
 
 async def run_agent(args: List[str], cwd: Optional[str] = None, timeout: int = DEFAULT_TIMEOUT,
                     env_override: Optional[Dict[str, str]] = None, log_path: Optional[str] = None,
-                    use_job_object: bool = False) -> Dict[str, object]:
+                    use_job_object: bool = False, stdin_text: Optional[str] = None) -> Dict[str, object]:
     """Run one agent subprocess with the hardening described in the module docstring.
+
+    ``stdin_text`` is written to the child's stdin and then closed (the task
+    for ``claude --print``); without it stdin is /dev/null.
 
     Returns success, return_code, stdout, stderr, elapsed_seconds, timed_out,
     log_path, and job_killed (survivors reaped by the job object) when any.
@@ -294,21 +302,30 @@ async def run_agent(args: List[str], cwd: Optional[str] = None, timeout: int = D
     args, needs_shell, refusal = resolve_argv(args)
     if refusal:
         return _fail(refusal)
+    stdin = asyncio.subprocess.DEVNULL if stdin_text is None else asyncio.subprocess.PIPE
     try:
         if needs_shell:
             proc = await asyncio.create_subprocess_shell(
                 _shell_line(args), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                stdin=asyncio.subprocess.DEVNULL, cwd=cwd, env=env, limit=STREAM_READER_LIMIT)
+                stdin=stdin, cwd=cwd, env=env, limit=STREAM_READER_LIMIT)
         else:
             proc = await asyncio.create_subprocess_exec(
                 *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                stdin=asyncio.subprocess.DEVNULL, cwd=cwd, env=env, limit=STREAM_READER_LIMIT)
+                stdin=stdin, cwd=cwd, env=env, limit=STREAM_READER_LIMIT)
     except FileNotFoundError:
         return _fail("Command not found: %s" % (args[0] if args else "(empty)"))
     except OSError as exc:
         return _fail("Execution error: %s: %s" % (type(exc).__name__, exc), time.time() - start)
 
     jobobj = job_object.JobObject.open(proc.pid, log_path) if use_job_object else None
+    if stdin_text is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(stdin_text.encode("utf-8"))
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the child exited early; its output says why
+        finally:
+            proc.stdin.close()
     stdout_chunks: List[str] = []
     stderr_chunks: List[str] = []
     log_fh = None
@@ -355,12 +372,16 @@ async def run_agent(args: List[str], cwd: Optional[str] = None, timeout: int = D
             done, _ = await asyncio.wait({drains}, timeout=JOB_PIPE_GRACE_S)
             if not done:
                 job_killed.extend(jobobj.reap(log_path))
-        await drains
+        try:
+            await drains
+        except asyncio.CancelledError:
+            drains.cancel()
+            raise
 
     timed_out = False
     try:
         await asyncio.wait_for(_drain_and_reap(), timeout=timeout)
-        await proc.wait()
+        await asyncio.wait_for(proc.wait(), timeout=KILL_GRACE_PERIOD + 5)
     except asyncio.TimeoutError:
         timed_out = True
         try:
@@ -373,6 +394,14 @@ async def run_agent(args: List[str], cwd: Optional[str] = None, timeout: int = D
         except ProcessLookupError:
             pass
     finally:
+        # Cancelled (the server is shutting down) or anything unexpected: the
+        # agent must not outlive the job. The job object covers its children
+        # on Windows; elsewhere the agent itself is killed here.
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
         if log_fh is not None:
             try:
                 log_fh.close()

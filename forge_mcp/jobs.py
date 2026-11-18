@@ -30,6 +30,8 @@ AGENTS = ("claude_code", "copilot", "opencode")
 MODES = ("execute", "plan", "review", "validate")
 MAX_PROMPT = 50_000
 MAX_JOB_HISTORY = 50
+#: Copilot takes the task in argv; Windows caps a command line at 32,767 chars.
+COPILOT_WINDOWS_MAX = 30_000
 TERMINAL = ("completed", "failed", "timeout", "cancelled")
 
 #: Prefix that each mode puts in front of the task.
@@ -150,6 +152,11 @@ def _new_job(req: DispatchRequest) -> Tuple[str, Dict[str, Any]]:
         "model_resolved": resolve_claude_model(req.model) if req.agent == "claude_code" else
         (resolve_opencode_model(req.model) if req.agent == "opencode" else req.model),
         "effort": req.effort,
+        # The restrictions a resumed turn must inherit (a read-only thread
+        # must not come back with full tools).
+        "allowed_tools": req.allowed_tools,
+        "max_budget_usd": req.max_budget_usd,
+        "append_system_prompt": req.append_system_prompt,
         # ONE-SHOT UNLESS ASKED: an unnamed session leaves nothing behind.
         "session_id": req.resume_session_id or (str(uuid.uuid4()) if req.multi_turn else None),
         "resumed_from": req.resume_session_id,
@@ -221,13 +228,14 @@ async def _run_claude(job: Dict[str, Any], req: DispatchRequest) -> Dict[str, An
     if not ok:
         return {"success": False, "return_code": -1, "stdout": "", "stderr": detail, "timed_out": False}
     args = runner.build_claude_args(
-        cli, req.full_prompt(), model=req.model, allowed_tools=req.allowed_tools,
+        cli, model=req.model, allowed_tools=req.allowed_tools,
         append_system_prompt=req.append_system_prompt, max_budget_usd=req.max_budget_usd,
         effort=req.effort, session_id=None if req.resume_session_id else job.get("session_id"),
         resume_session_id=req.resume_session_id)
     env = {"CLAUDE_CONFIG_DIR": req.config_dir} if req.config_dir else None
     return await runner.run_agent(args, cwd=req.cwd, timeout=req.timeout, env_override=env,
-                                  log_path=job["log_path"], use_job_object=True)
+                                  log_path=job["log_path"], use_job_object=True,
+                                  stdin_text=req.full_prompt())
 
 
 async def _run_copilot(job: Dict[str, Any], req: DispatchRequest) -> Dict[str, Any]:
@@ -236,7 +244,14 @@ async def _run_copilot(job: Dict[str, Any], req: DispatchRequest) -> Dict[str, A
         return {"success": False, "return_code": -1, "stdout": "", "timed_out": False,
                 "stderr": "GitHub Copilot CLI not found. Install: npm install -g @github/copilot "
                           "(or set FORGE_COPILOT_BIN)."}
-    args = list(cli) + ["-p", req.full_prompt(), "--silent"]
+    task = req.full_prompt()
+    if task.startswith("-"):
+        task = "Task: " + task  # a leading "-" would be parsed as an option
+    if runner.IS_WINDOWS and len(task) > COPILOT_WINDOWS_MAX:
+        return {"success": False, "return_code": -1, "stdout": "", "timed_out": False,
+                "stderr": "task is %d chars; Copilot takes it on the command line, which Windows "
+                          "caps near 32k. Shorten it or point the agent at a file." % len(task)}
+    args = list(cli) + ["-p", task, "--silent"]
     if req.model:
         args += ["--model", req.model]
     if req.allowed_tools:
@@ -458,6 +473,11 @@ def thread_label(base_label: str, turn: int) -> str:
     return base_label if turn <= 1 else "%s #%d" % (base_label, turn)
 
 
+#: What a resumed turn takes from the job it continues.
+_CARRIED = ("session_id", "profile", "working_directory", "label", "base_label", "turn", "mode",
+            "allowed_tools", "max_budget_usd", "append_system_prompt")
+
+
 def find_job_record(job_id: str) -> Optional[Dict[str, Any]]:
     """The dispatch details needed to continue a job: from memory, else from the ledger.
 
@@ -466,16 +486,14 @@ def find_job_record(job_id: str) -> Optional[Dict[str, Any]]:
     """
     live = JOBS.get(job_id)
     if live and live.get("session_id"):
-        rec = {k: live.get(k) for k in ("session_id", "profile", "working_directory", "label",
-                                        "base_label", "turn")}
+        rec = {k: live.get(k) for k in _CARRIED}
         rec["model"] = live.get("model")
         rec["source"] = "memory"
         return rec
     rows, _ = ledger.read_ledger()
     for row in reversed(rows):
         if row.get("job_id") == job_id and row.get("session_id"):
-            rec = {k: row.get(k) for k in ("session_id", "profile", "working_directory", "label",
-                                           "base_label", "turn")}
+            rec = {k: row.get(k) for k in _CARRIED}
             rec["model"] = row.get("model_requested") or row.get("model")
             rec["source"] = "ledger"
             return rec
@@ -503,14 +521,24 @@ async def resume(job_id: str, prompt: str, timeout: int = runner.DEFAULT_TIMEOUT
         return {"success": False, "error": (
             "job %r ran on profile %r; refusing to resume it as %r. A session lives in one "
             "config home." % (job_id, recorded, profile))}
+    busy = [jid for jid, j in JOBS.items()
+             if j.get("session_id") == record["session_id"] and j.get("status") == "running"]
+    if busy:
+        return {"success": False, "error": (
+            "the thread is still running as %s; wait for it to finish (forge_status) before "
+            "resuming -- two turns at once would write one session." % busy[0])}
     if not record.get("working_directory"):
         return {"success": False, "error": "job %r has no working directory on record; dispatch "
                                            "a fresh job instead" % job_id}
     base, prev_turn = label_lineage(record, fallback=job_id)
     req = DispatchRequest(prompt=prompt, cwd=record["working_directory"], agent="claude_code",
-                          mode="execute", profile=recorded, model=(model or record.get("model") or None),
+                          mode=record.get("mode") or "execute", profile=recorded,
+                          model=(model or record.get("model") or None),
                           effort=effort or None, resume_session_id=record["session_id"],
-                          timeout=timeout, admission_override=admission_override)
+                          timeout=timeout, admission_override=admission_override,
+                          allowed_tools=record.get("allowed_tools") or None,
+                          max_budget_usd=record.get("max_budget_usd"),
+                          append_system_prompt=record.get("append_system_prompt") or None)
     result = await dispatch(req, base_label=base, turn=prev_turn + 1)
     if result.get("success"):
         result.update({"base_label": base, "turn": prev_turn + 1, "resumed_job_id": job_id,
