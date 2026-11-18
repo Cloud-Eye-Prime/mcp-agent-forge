@@ -1,251 +1,215 @@
 # MCP Agent Forge
 
-**Dispatch AI coding agents as MCP tools.** Fan out work to Claude Code, GitHub Copilot, and OpenCode from any MCP client -- Claude Desktop, your own orchestrator, or anything that speaks MCP.
-
-**Includes Bounded Plan safety** -- constrain what agents can touch before they execute.
+**Dispatch AI coding agents as MCP tools.** Hand work to Claude Code, the GitHub Copilot CLI or OpenCode from any MCP client (Claude Desktop, Claude Code, your own orchestrator) and get it back as background jobs you can poll, continue, and account for.
 
 ```
-You (MCP Client)
-    |
-    |-- forge_plan("add error handling", no_touch=["auth.py", ".env"])
-    |       -> preview: "Agent will touch 3 files, protect 2"
-    |
-    |-- forge_dispatch_plan("claude_code", "add error handling", ...)
-    |       -> job_id: "forge-a1b2c3d4" (bounded execution)
-    |
-    |-- forge_status("forge-a1b2c3d4")
-            -> status: "complete", bounded: true
+You (MCP client)
+  |-- forge_dispatch("claude_code", "add retries to the HTTP client", cwd, multi_turn=True)
+  |       -> job_id "forge-1a2b3c4d", runs in the background
+  |-- forge_status("forge-1a2b3c4d")          -> "completed", the final answer, cost, tokens
+  |-- forge_resume("forge-1a2b3c4d", "now add a test for the timeout path")
+  |-- forge_cost_report(group_by="model")     -> what each model actually cost
 ```
 
-## Why?
-
-You're already talking to Claude Desktop (or another MCP host). You want to delegate coding tasks to specialized agents without leaving your conversation. Agent Forge gives your orchestrator hands -- and **Bounded Plans** make sure those hands don't break things.
-
-- **Claude Code** -- Agentic, multi-file, reads CLAUDE.md. Best for complex tasks. ~$0.01-0.40/task.
-- **GitHub Copilot CLI** -- Free with GitHub Pro. Great for structured analysis and read-only work.
-- **OpenCode** -- Gemini Flash via OpenRouter. ~$0.003/task. Fast and cheap.
+v3 is a rewrite around what long-running use taught: jobs that can be **resumed** after a correction, **profiles** so the right subscription pays, a **cost ledger** that survives restarts, a **resource guard** that won't start a job on a machine that's out of memory, a **work jail** that limits where agents can write, and a **thread index** so an agent can look up what you actually said instead of trusting its own summary. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
-```bash
-# Clone
-git clone https://github.com/Cloud-Eye-Prime/mcp-agent-forge.git
-cd mcp-agent-forge
-
-# Install dependency
-pip install fastmcp
-
-# Verify agents are available
-claude --version        # Claude Code
-github-copilot-cli      # Copilot (optional)
-opencode --version      # OpenCode (optional)
-```
-
-You need at least one agent installed. Claude Code is the primary.
-
-### Install Claude Code
+Requirements: Python 3.10+, and at least one agent CLI.
 
 ```bash
-npm install -g @anthropic-ai/claude-code
+pip install git+https://github.com/Cloud-Eye-Prime/mcp-agent-forge.git
+# or, from a checkout:  pip install -e ".[dev]"
 ```
 
-### Install OpenCode (optional)
+Agent CLIs (install the ones you want):
 
 ```bash
-npm install -g opencode
+npm install -g @anthropic-ai/claude-code   # Claude Code -- log in once with: claude
+npm install -g @github/copilot             # GitHub Copilot CLI (optional)
+npm install -g opencode-ai                 # OpenCode (optional; dispatch needs `opencode serve --port 4096`)
 ```
 
-## Configure with Claude Desktop
+## Configure your MCP client
 
-Add to your Claude Desktop MCP config (`claude_desktop_config.json`):
+The one required setting is **`FORGE_WORK_ROOTS`**: the directories agents may work in. Until it is set, every dispatch is refused.
 
 ```json
 {
   "mcpServers": {
     "agent-forge": {
-      "command": "python",
-      "args": ["/absolute/path/to/mcp-agent-forge/server.py"],
+      "command": "mcp-agent-forge",
       "env": {
-        "ANTHROPIC_API_KEY": "sk-ant-...",
-        "OPENROUTER_API_KEY": "sk-or-..."
+        "FORGE_WORK_ROOTS": "/home/you/projects"
       }
     }
   }
 }
 ```
 
-Restart Claude Desktop. You now have seven tools available.
+Separate several roots with `:` (Linux, macOS) or `;` (Windows). From a checkout without installing, use `"command": "python", "args": ["/path/to/mcp-agent-forge/server.py"]`. More in [examples/](examples/).
+
+Then ask your client to call `forge_agents` to see what is installed and how the forge is configured.
 
 ## Tools
 
-### Core Dispatch
+| Tool | What it does |
+|---|---|
+| `forge_agents` | Which agent CLIs are installed; profiles, work roots, model aliases, ledger location. Call first. |
+| `forge_dispatch` | Start an agent in the background; returns a `job_id` at once. |
+| `forge_status` | A job's state: live log tail while running, the final answer when done. |
+| `forge_list` | Every job since the server started. |
+| `forge_run` | Dispatch and wait for the result (blocking; for short jobs). |
+| `forge_resume` | Continue a `multi_turn` Claude Code job with its context intact. |
+| `forge_sessions` | The threads that can be resumed, newest first, with their profile. |
+| `forge_profiles` | The configured Claude Code profiles; `verify=True` checks each login. |
+| `forge_cost_report` | Spend, tokens, refusals and timeouts from the ledger, grouped. |
+| `forge_plan` | Preview a Bounded Plan (the constrained prompt). Starts nothing. |
+| `forge_dispatch_plan` | Dispatch with a Bounded Plan. |
+| `forge_hand_report` | Read a delegated agent's work from its git branch, not its own summary. |
 
-| Tool | Description |
-|------|-------------|
-| `forge_dispatch` | Fire-and-forget dispatch. Returns job_id instantly. |
-| `forge_run` | Synchronous dispatch -- waits for result. Use for quick tasks. |
-| `forge_status` | Poll a running job for status and output. |
-| `forge_list` | List all jobs with their current status. |
+`forge_dispatch` arguments: `agent` (`claude_code`, `copilot`, `opencode`), `task`, `cwd`, and optionally `mode` (`execute`, `plan`, `review`, `validate`), `profile`, `model`, `effort`, `multi_turn`, `timeout` (30-1800 s; up to 3600 with `multi_turn`), `label`, `append_system_prompt`, `max_budget_usd`, `allowed_tools`, `admission_override`. Every tool returns JSON.
 
-### Bounded Plan (Safety)
+## Sessions: multi_turn and resume
 
-| Tool | Description |
-|------|-------------|
-| `forge_plan` | Preview a constrained execution plan before dispatching. |
-| `forge_dispatch_plan` | Dispatch with boundaries -- file limits, no-touch patterns, verification. |
+A dispatch is **one-shot by default**: it leaves no session behind. Pass `multi_turn=True` when you expect to send a correction or a next phase:
+
+```
+forge_dispatch("claude_code", "Implement the parser in src/parse.py; write PLAN.md first", cwd, multi_turn=True, label="parser")
+forge_resume("forge-1a2b3c4d", "PLAN.md step 3 is wrong: keep the old API. Continue.")
+forge_sessions(label="parser")   # -> "parser", "parser #2", ...
+```
+
+Send the *correction or next phase*, not the context again: the agent still has it and can read files and git history itself. Have each phase write an artefact and the next one read it. A resumed turn reuses the original job's profile and model (model overridable per turn). The session is found in the ledger, so resume works after the server restarts.
+
+## Profiles: which subscription pays
+
+With more than one Claude subscription (personal and work, say), each needs its own config home: its own login, sessions and rate-limit window. Name them:
+
+```
+FORGE_PROFILE_WORK=/home/you/.claude-work      # a profile called "work"
+FORGE_EMAIL_WORK=you@company.example           # optional: the login it must hold
+FORGE_DEFAULT_PROFILE=work                     # optional: used when a dispatch names none
+```
+
+`default` always exists and means the CLI's own home (`~/.claude`). Log a new profile in once with `CLAUDE_CONFIG_DIR=/home/you/.claude-work claude auth login`.
+
+Before each Claude Code job the forge runs `claude auth status` in that profile's home and **refuses** the job when the profile is not logged in, is authenticated by an **API key** (per-token billing, not the subscription), or holds a different account from the pinned email. An unknown profile name is refused, never quietly replaced by the default. There is no API-key mode: unset `ANTHROPIC_API_KEY` in the server's environment.
+
+## Models and effort
+
+`model` takes a full model id or an alias: `opus`, `sonnet`, `haiku`, `fable`. Override or add aliases without a code change: `FORGE_ALIAS_OPUS=<model id>`, `FORGE_ALIAS_FAST=<model id>`. With no model the CLI's default applies, unless `FORGE_DEFAULT_MODEL` is set.
+
+`effort` (Claude Code) is passed to `claude --effort`: `low`, `medium`, `high`, `xhigh`, `max`. An unknown level is refused before the job starts.
+
+## Cost ledger and report
+
+Every job, whatever the agent, writes **one** row to an append-only JSONL ledger once it reaches a terminal status (completed, failed, timeout, cancelled): profile, the model the CLI *reports* it ran, effort, mode, cost, input/output/cache tokens, turns, duration, stop reason. A timed-out stream still records the tokens its messages used (`usage_source: "assistant_partial"`).
+
+```
+forge_cost_report(group_by="model")               # or profile, effort, mode, stop_reason, label, agent, status
+forge_cost_report(group_by="effort", model="opus")
+```
+
+Each group has runs, cost, average cost, tokens, refusals and refusal rate, errors, timeouts. Tokens are reported beside dollars because two models at the same price differ only in how many tokens they use.
+
+The ledger and per-job logs live in `~/.mcp-agent-forge/` (`FORGE_STATE_DIR`, or `FORGE_LEDGER_PATH` for the ledger alone).
+
+## The resource guard (admission)
+
+A new job is refused, with nothing started, while:
+
+| Reading | Refuses when | Variable (default) |
+|---|---|---|
+| Free RAM | under the limit | `FORGE_MIN_RAM_FREE_MB` (3000) |
+| Free commit (Windows) | under the limit | `FORGE_MIN_COMMIT_FREE_MB` (2000) |
+| CPU, ~5 min average | over the limit | `FORGE_MAX_CPU_PCT` (85) |
+| Battery, when discharging | under the limit | `FORGE_BATTERY_MIN_PCT` (30) |
+
+Readings come from Win32 calls on Windows and `/proc` and `/sys` on Linux; elsewhere they are reported as unmeasured. A probe that fails never blocks work: the job starts and the result says what was unmeasured. Pass `admission_override=True` to start anyway; the result says it was overridden.
+
+## The work jail
+
+`FORGE_WORK_ROOTS` lists the directories agents may be aimed at. A `cwd` outside them, or a symlink that resolves outside them, is refused, and so is any dispatch while the variable is unset. The jail limits blast radius. It does not judge intent: a task that needs a path outside the roots is a task a person should look at.
+
+## Process cleanup (Windows Job Objects)
+
+Agents background things: test runners, watch processes, subagents. On Windows each Claude Code and Copilot job runs inside a Job Object. When the job ends, anything still alive in its process tree is logged (pid and MB) to the job log and terminated, so orphans don't pile up. On other platforms this is a no-op. The CLI's own wait for background work (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`) is set from the job's timeout, so finished background work is collected before the forge ends the job.
+
+## Reading a hand's work: forge_hand_report
+
+When you delegate to an agent that pushes to a branch, its summary is a claim. `forge_hand_report(branch, repo)` (or `python -m forge_mcp.hand_report <branch> --repo <owner>/<repo>`) reads the branch through the GitHub CLI and returns evidence: does it exist, commits ahead, diffstat, and whether a test summary such as `"42 passed"` appears in the commit messages. If it *cannot* look (no `gh`, not authenticated, repository not found) it says so as an error. That is never reported as "no work". It proves work exists, not that the work is right; that still needs a reviewer.
 
 ## Bounded Plans
 
-The most dangerous thing about AI coding agents is giving them unbounded access. "Refactor the auth module" sounds simple -- until the agent rewrites your database schema, deletes your tests, and installs three new dependencies.
-
-**Bounded Plans solve this.** Before the agent executes, you define:
-
-- **`allowed_paths`** -- which files the agent may touch
-- **`no_touch`** -- which files are protected (auth, config, .env)
-- **`max_files`** -- hard cap on how many files can change
-- **`verification`** -- checks to run after execution
-- **`ground_rules`** -- additional constraints in plain language
-
-The agent receives a rewritten prompt that includes all constraints. It doesn't see "refactor the auth module" -- it sees "refactor the auth module, but ONLY touch these 3 files, NEVER touch auth.py or .env, and verify with py_compile when done."
-
-### Example: Safe Refactoring
-
 ```
-# Step 1: Preview the plan
-forge_plan(
-    task="Add error handling to all API route handlers",
-    cwd="/home/me/myapp",
-    max_files=4,
-    allowed_paths=["src/routes/*.py", "src/middleware.py"],
-    no_touch=["src/auth.py", "src/database.py", ".env", "migrations/"],
-    verification=[
-        "python -m py_compile src/routes/users.py",
-        "python -m py_compile src/routes/orders.py",
-        "python -m pytest tests/ -x --tb=short"
-    ]
-)
-
-# Step 2: Review the constrained prompt, then execute
-forge_dispatch_plan(
-    agent="claude_code",
-    task="Add error handling to all API route handlers",
-    cwd="/home/me/myapp",
-    max_files=4,
-    allowed_paths=["src/routes/*.py", "src/middleware.py"],
-    no_touch=["src/auth.py", "src/database.py", ".env", "migrations/"],
-    verification=[
-        "python -m py_compile src/routes/users.py",
-        "python -m py_compile src/routes/orders.py",
-        "python -m pytest tests/ -x --tb=short"
-    ]
-)
+forge_plan("Add error handling to the API routes", max_files=3,
+           allowed_paths=["src/routes/*.py"], no_touch=["src/auth.py", ".env"],
+           verification=["python -m pytest tests/routes"])
+forge_dispatch_plan("claude_code", <same arguments>, cwd=...)
 ```
 
-### Default Ground Rules
+The agent receives the task rewritten with the limits and checks. A plan is a contract *stated to* the agent, not a sandbox. Where the limits must hold, combine it with `allowed_tools`, the work jail, and a review of the diff.
 
-Every bounded plan automatically includes these constraints:
+## Thread index and the zikr skill
 
-1. Do not modify any file not listed in allowed_paths
-2. Do not delete files unless explicitly asked
-3. Do not install new dependencies without mentioning it
-4. Verify your changes compile/parse before finishing
-5. If uncertain, explain what you would do instead of doing it
+Long sessions get compacted, and a summary keeps conclusions but drops sources. `tools/thread_index.py` indexes your Claude Code transcripts (`~/.claude/projects` by default) into SQLite full-text search, so an agent can look up what was actually said.
 
-You can add more with the `ground_rules` parameter.
-
-## Usage Patterns
-
-### Pattern 1: Simple dispatch (unbounded)
-
-For low-risk tasks where you trust the agent:
-
-```
-forge_dispatch("claude_code", "fix the typo in README.md", "/myapp")
+```bash
+python tools/thread_index.py ingest                       # resumable; only new bytes are read
+python tools/thread_index.py query "words you would have used"
+python tools/thread_index.py show 1234                    # the whole turn: your words, the reply, tools, commits
+python tools/thread_index.py rulings --since 2026-01-01   # turns that set direction
+python tools/thread_index.py state --repo ~/projects/app  # a one-page STATE.md
 ```
 
-### Pattern 2: Bounded dispatch (safe)
+Settings: `--projects` / `THREAD_INDEX_PROJECTS` (transcript roots), `--db` / `THREAD_INDEX_DB` (default `~/.thread-index/index.sqlite`), `THREAD_INDEX_REPOS` (repos for `state`). Secret-shaped strings (API keys, tokens, `NAME=value` credentials, credential URLs) are scrubbed before anything is stored; `scan-secrets` counts rows the current scrub would still change, and `rescrub` fixes them after a backup. Stdlib only. The index never leaves your machine.
 
-For anything touching production code:
+**Fresh after every turn:** install the optional Stop hook (`tools/thread_index_hook.py`), which indexes each turn as it ends and always exits 0 so it can never block a turn. Add to `~/.claude/settings.json` (see [examples/claude-settings-stop-hook.json](examples/claude-settings-stop-hook.json)):
 
-```
-forge_dispatch_plan(
-    agent="claude_code",
-    task="optimize the database query in user_service.py",
-    cwd="/myapp",
-    max_files=1,
-    allowed_paths=["src/services/user_service.py"],
-    no_touch=["src/models/", "src/auth/", "alembic/"],
-    verification=["python -m py_compile src/services/user_service.py"]
-)
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command",
+  "command": "python /path/to/mcp-agent-forge/tools/thread_index_hook.py", "timeout": 20}]}]}}
 ```
 
-### Pattern 3: Fan-out
+**The practice:** [skills/zikr/SKILL.md](skills/zikr/SKILL.md) is a skill for the agent. Query the index at four moments: before saying "I can't find it"; when your memory and the agent's differ; before a decision that may repeat or contradict a past ruling; and right after a compaction. Cite the turn and date, then re-verify the present before acting. Copy the folder into `~/.claude/skills/` (or your project's `.claude/skills/`) to install it.
 
-Dispatch multiple agents on different tasks simultaneously:
+## Configuration reference
 
-```
-forge_dispatch("claude_code", "refactor auth to use JWT", "/myapp")
-forge_dispatch("opencode", "add type hints to utils.py", "/myapp")
-forge_dispatch("copilot", "explain the database schema", "/myapp")
-```
+| Variable | Purpose |
+|---|---|
+| `FORGE_WORK_ROOTS` | **Required.** Directories agents may work in. |
+| `FORGE_PROFILE_<NAME>` / `FORGE_EMAIL_<NAME>` | A Claude Code profile's config home / pinned login. |
+| `FORGE_DEFAULT_PROFILE` | Profile used when none is named (default `default`). |
+| `FORGE_DEFAULT_MODEL`, `FORGE_ALIAS_<NAME>` | Default Claude model; model aliases. |
+| `FORGE_STATE_DIR`, `FORGE_LEDGER_PATH` | Where the ledger and job logs live. |
+| `FORGE_MIN_RAM_FREE_MB`, `FORGE_MIN_COMMIT_FREE_MB`, `FORGE_MAX_CPU_PCT`, `FORGE_BATTERY_MIN_PCT` | Resource guard thresholds. |
+| `FORGE_CLAUDE_BIN`, `FORGE_COPILOT_BIN`, `FORGE_OPENCODE_BIN` | Pin an agent CLI's path. |
+| `OPENCODE_SERVER_URL`, `OPENCODE_DEFAULT_MODEL` | OpenCode server (default `http://127.0.0.1:4096`) and model. |
+| `THREAD_INDEX_PROJECTS`, `THREAD_INDEX_DB`, `THREAD_INDEX_REPOS` | Thread index locations. |
 
-Poll all three. Collect results. Synthesize.
+## Safety notes
 
-### Pattern 4: Research then execute
+- **Agents run with real access.** Without `allowed_tools`, Claude Code runs with `--dangerously-skip-permissions` and Copilot with `--allow-all-tools`, inside `cwd`. The work jail limits *where*; use `allowed_tools` (e.g. `["Read", "Grep"]`), `mode="plan"` or `mode="review"` for read-only work, and review diffs before merging.
+- **Keep the roots narrow.** A project folder, not your home directory.
+- **Subscriptions, not keys.** Profiles refuse API-key logins. Nothing in the forge reads or prints a key.
+- **The ledger and logs hold prompts and output.** They stay in your state directory; treat them like your shell history.
+- **Admission and job objects protect the machine, not the code.** They stop a job from starting on a starved machine and clean up orphans. They don't review what an agent wrote.
+- **Bounded plans are instructions.** An agent can ignore an instruction. Verify the result.
 
-```
-# Step 1: cheap read with OpenCode
-forge_run("opencode", "list all files that import auth_middleware", "/myapp")
+## Development
 
-# Step 2: bounded execution with Claude Code
-forge_dispatch_plan(
-    agent="claude_code",
-    task="update auth_middleware imports to use new pattern from utils.py",
-    cwd="/myapp",
-    max_files=3,
-    no_touch=["src/auth_middleware.py"],
-    verification=["python -m py_compile src/routes/api.py"]
-)
-```
-
-### Pattern 5: Agent comparison
-
-Send the same task to multiple agents and compare:
-
-```
-forge_dispatch("claude_code", "review this PR for security issues", "/myapp")
-forge_dispatch("opencode", "review this PR for security issues", "/myapp")
+```bash
+pip install -e ".[dev]"
+python -m pytest
 ```
 
-Different models catch different things.
-
-## Agent Comparison
-
-| Agent | Model | Cost | Speed | Writes Files? | Best For |
-|-------|-------|------|-------|---------------|----------|
-| `claude_code` | Sonnet 4.6 | $0.01-0.40 | 15-135s | Yes | Complex multi-file changes, agentic tasks |
-| `copilot` | Sonnet 4.6 (via GitHub) | Free | 30-60s | Limited | Analysis, structured reports, Q&A |
-| `opencode` | Gemini Flash | ~$0.003 | 14-25s | Yes | Fast reads, simple rewrites, type hints |
-
-## Tips
-
-- **Always pass absolute paths** for `cwd`. Relative paths resolve from the server's working directory.
-- **Use Bounded Plans for production code.** Unbounded dispatch is fine for exploration and analysis. Use `forge_dispatch_plan` when changes matter.
-- **Poll every 10-30 seconds** for long tasks. Claude Code can take up to 5 minutes.
-- **Claude Code reads CLAUDE.md** -- if your project has one, the agent follows those conventions.
-- **Copilot may not write files** in headless mode. Use it for analysis, not execution.
-- **The `no_touch` list is your safety net.** Always protect auth, config, env files, and database migrations.
-
-## Cloud-Eye LXR-5 (Optional Cloud Brain)
-
-Agent Forge gives your orchestrator hands. **[Cloud-Eye LXR-5](https://github.com/Cloud-Eye-Prime)** gives it a brain -- persistent memory, workspace isolation, 20-tool agent loops, thermodynamic routing, and institutional knowledge that accumulates across sessions.
-
-If you outgrow stateless agent dispatch and want agents that remember, learn, and coordinate -- check out Cloud-Eye.
+The suite uses a fake `claude` CLI (`tests/fake_claude.py`) to exercise the worker end to end, so no agent or account is needed. `tests/test_scrub.py` fails if personal paths, hosts, key-shaped strings or UUIDs enter the repo.
 
 ## License
 
-MIT. Use it, fork it, build on it.
+MIT. See [LICENSE](LICENSE).
 
 ---
 
-*Built by [Cloud-Eye Prime](https://github.com/Cloud-Eye-Prime) -- the Dragon's open hand.*
+*Built by [Cloud-Eye Prime](https://github.com/Cloud-Eye-Prime).*

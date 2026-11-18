@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agent-forge": {
+      "command": "mcp-agent-forge",
+      "env": {
+        "FORGE_WORK_ROOTS": "/home/you/projects",
+        "FORGE_PROFILE_WORK": "/home/you/.claude-work",
+        "FORGE_EMAIL_WORK": "you@example.com",
+        "FORGE_DEFAULT_PROFILE": "default"
+      }
+    }
+  }
+}

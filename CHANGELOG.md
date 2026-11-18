@@ -1,0 +1,67 @@
+# Changelog
+
+## 3.0.0
+
+A rewrite around what long-running use taught. The server is now a package
+(`forge_mcp/`); `python server.py` still works for v2 configs.
+
+### Added
+- **Resumable sessions.** `multi_turn=True` on a dispatch names a Claude Code
+  session; `forge_resume(job_id, prompt)` continues it, even after a server
+  restart. `forge_sessions` lists the threads that can be continued; labels
+  read `name`, `name #2`, `name #3`.
+- **Profiles.** `FORGE_PROFILE_<NAME>=<config dir>` defines any number of
+  Claude Code config homes. Each is verified before use: logged in, on a
+  subscription (an API-key login is refused), and as the pinned account
+  (`FORGE_EMAIL_<NAME>`). Unknown names are refused, never defaulted.
+  `forge_profiles` lists and verifies them.
+- **Model aliases and effort.** `opus`, `sonnet`, `haiku`, `fable`, overridable
+  with `FORGE_ALIAS_<NAME>`; `effort` passes `--effort` (low to max), checked
+  before the job starts.
+- **Cost ledger.** One append-only JSONL row per finished job (all agents):
+  profile, reported model, effort, tokens, cost, stop reason, partial usage
+  for timeouts. `forge_cost_report` groups it by model, profile, effort,
+  mode, stop reason, label, agent or status.
+- **Resource guard.** Refuses a new job when free RAM, free commit
+  (Windows), 5-minute CPU or battery are past configurable limits; Windows
+  and Linux probes; `admission_override` per call.
+- **Work jail.** `FORGE_WORK_ROOTS` is required; `cwd` must resolve
+  (symlinks included) inside it.
+- **Windows Job Objects.** Processes an agent leaves running are logged and
+  ended with the job. No-op elsewhere.
+- **Streaming job logs.** Output is written as it arrives, so a timeout keeps
+  the partial work; `forge_status` shows the live tail while running and the
+  final answer (not the raw stream) when done.
+- **`forge_hand_report`.** Reads a delegated agent's branch through `gh`:
+  commits ahead, diffstat, test-summary evidence. "Could not look" is never
+  reported as "no work".
+- **`forge_agents`.** Reports installed agents and the forge's configuration.
+- **Thread index** (`tools/thread_index.py`). Indexes Claude Code transcripts
+  into SQLite FTS5 with secret scrubbing: ingest, ranked query, show,
+  rulings and lessons, a state page. Includes an optional Stop hook
+  (`tools/thread_index_hook.py`).
+- **The zikr skill** (`skills/zikr/SKILL.md`). When and how an agent should
+  query the index.
+- **Tests.** A pytest suite, including a fake Claude CLI for end-to-end
+  worker tests and a scrub test that keeps personal data out of the repo.
+
+### Changed
+- Dependency: the official `mcp` SDK (`mcp>=1.10`) replaces `fastmcp`.
+- `forge_dispatch`, `forge_run`, `forge_dispatch_plan`: `cwd` is now
+  required and must be inside `FORGE_WORK_ROOTS`; agents run in `cwd`.
+- `forge_status` returns the final answer by default; `raw=True` returns the
+  full captured output.
+- Default timeout is 1200 s (ceiling 1800 s; 3600 s for multi-turn jobs).
+  `forge_run` defaults to 300 s.
+- Copilot now uses the GitHub Copilot CLI (`copilot -p`, or `gh copilot`).
+  OpenCode goes through its HTTP server (`opencode serve`).
+- Every dispatch path shares one validation and admission path.
+
+### Removed
+- The `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` examples from the client
+  config. Claude Code runs on subscription logins.
+
+## 0.1.0 (v2)
+
+Bounded Plans (`forge_plan`, `forge_dispatch_plan`) on top of v1's dispatch,
+status, list and run tools.
