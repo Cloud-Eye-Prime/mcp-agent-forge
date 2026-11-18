@@ -60,7 +60,7 @@ Then ask your client to call `forge_agents` to see what is installed and how the
 | `forge_status` | A job's state: live log tail while running, the final answer when done. |
 | `forge_list` | Every job since the server started. |
 | `forge_run` | Dispatch and wait for the result (blocking; for short jobs). |
-| `forge_resume` | Continue a `multi_turn` Claude Code job with its context intact. |
+| `forge_resume` | Continue a `multi_turn` Claude Code job with its context intact (and its restrictions). |
 | `forge_sessions` | The threads that can be resumed, newest first, with their profile. |
 | `forge_profiles` | The configured Claude Code profiles; `verify=True` checks each login. |
 | `forge_cost_report` | Spend, tokens, refusals and timeouts from the ledger, grouped. |
@@ -94,7 +94,7 @@ FORGE_DEFAULT_PROFILE=work                     # optional: used when a dispatch 
 
 `default` always exists and means the CLI's own home (`~/.claude`). Log a new profile in once with `CLAUDE_CONFIG_DIR=/home/you/.claude-work claude auth login`.
 
-Before each Claude Code job the forge runs `claude auth status` in that profile's home and **refuses** the job when the profile is not logged in, is authenticated by an **API key** (per-token billing, not the subscription), or holds a different account from the pinned email. An unknown profile name is refused, never quietly replaced by the default. There is no API-key mode: unset `ANTHROPIC_API_KEY` in the server's environment.
+Before each Claude Code job the forge runs `claude auth status` in that profile's home and **refuses** the job when the profile is not logged in, is authenticated by an **API key** (per-token billing, not the subscription), or holds a different account from the pinned email. An unknown profile name is refused, never quietly replaced by the default. There is no API-key mode: unset `ANTHROPIC_API_KEY` in the server's environment. One deliberate soft edge: if `claude auth status` cannot be run or does not answer JSON, the job is allowed and its status says "not verified" (a guard that blocked every job whenever the check was slow would be switched off). Profiles apply to Claude Code only.
 
 ## Models and effort
 
@@ -104,7 +104,7 @@ Before each Claude Code job the forge runs `claude auth status` in that profile'
 
 ## Cost ledger and report
 
-Every job, whatever the agent, writes **one** row to an append-only JSONL ledger once it reaches a terminal status (completed, failed, timeout, cancelled): profile, the model the CLI *reports* it ran, effort, mode, cost, input/output/cache tokens, turns, duration, stop reason. A timed-out stream still records the tokens its messages used (`usage_source: "assistant_partial"`).
+Every job, whatever the agent, writes **one** row to an append-only JSONL ledger once it reaches a terminal status (completed, failed, timeout, cancelled): profile, the model the CLI *reports* it ran, effort, mode, cost, input/output/cache tokens, turns, duration, stop reason. A timed-out stream still records the tokens its messages used (`usage_source: "assistant_partial"`). The row is written by the server when the job ends: a job still running when the server is killed leaves no row (and cannot be resumed through the ledger).
 
 ```
 forge_cost_report(group_by="model")               # or profile, effort, mode, stop_reason, label, agent, status
@@ -130,11 +130,11 @@ Readings come from Win32 calls on Windows and `/proc` and `/sys` on Linux; elsew
 
 ## The work jail
 
-`FORGE_WORK_ROOTS` lists the directories agents may be aimed at. A `cwd` outside them, or a symlink that resolves outside them, is refused, and so is any dispatch while the variable is unset. The jail limits blast radius. It does not judge intent: a task that needs a path outside the roots is a task a person should look at.
+`FORGE_WORK_ROOTS` lists the directories agents may be aimed at. A `cwd` outside them, or a symlink that resolves outside them, is refused, and so is any dispatch while the variable is unset. The jail limits blast radius. It does not judge intent: a task that needs a path outside the roots is a task a person should look at. The jail decides where an agent *starts*; it is not a sandbox. An agent with full tools can still reach an absolute path elsewhere, so pair the jail with `allowed_tools` (or an OS-level sandbox or container) when that matters.
 
 ## Process cleanup (Windows Job Objects)
 
-Agents background things: test runners, watch processes, subagents. On Windows each Claude Code and Copilot job runs inside a Job Object. When the job ends, anything still alive in its process tree is logged (pid and MB) to the job log and terminated, so orphans don't pile up. On other platforms this is a no-op. The CLI's own wait for background work (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`) is set from the job's timeout, so finished background work is collected before the forge ends the job.
+Agents background things: test runners, watch processes, subagents. On Windows each Claude Code and Copilot job runs inside a Job Object. When the job ends, anything still alive in its process tree is logged (pid and MB) to the job log and terminated, so orphans don't pile up. On other platforms the agent process itself is killed when its job ends or is cancelled, but processes it started in the background are not tracked. The CLI's own wait for background work (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`) is set from the job's timeout, so finished background work is collected before the forge ends the job.
 
 ## Reading a hand's work: forge_hand_report
 
@@ -163,7 +163,7 @@ python tools/thread_index.py rulings --since 2026-01-01   # turns that set direc
 python tools/thread_index.py state --repo ~/projects/app  # a one-page STATE.md
 ```
 
-Settings: `--projects` / `THREAD_INDEX_PROJECTS` (transcript roots), `--db` / `THREAD_INDEX_DB` (default `~/.thread-index/index.sqlite`), `THREAD_INDEX_REPOS` (repos for `state`). Secret-shaped strings (API keys, tokens, `NAME=value` credentials, credential URLs) are scrubbed before anything is stored; `scan-secrets` counts rows the current scrub would still change, and `rescrub` fixes them after a backup. Stdlib only. The index never leaves your machine.
+Settings: `--projects` / `THREAD_INDEX_PROJECTS` (transcript roots), `--db` / `THREAD_INDEX_DB` (default `~/.thread-index/index.sqlite`), `THREAD_INDEX_REPOS` (repos for `state`). Secret-shaped strings (common API-key and token formats, `NAME=value` credentials, passwords in `scheme://user:pass@` URLs, `--password` values, PEM private keys) are scrubbed before anything is stored. The scrub is pattern-based, not a guarantee; `scan-secrets` counts rows the current scrub would still change, and `rescrub` fixes them after a backup. Stdlib only. The index never leaves your machine.
 
 **Fresh after every turn:** install the optional Stop hook (`tools/thread_index_hook.py`), which indexes each turn as it ends and always exits 0 so it can never block a turn. Add to `~/.claude/settings.json` (see [examples/claude-settings-stop-hook.json](examples/claude-settings-stop-hook.json)):
 
@@ -190,8 +190,9 @@ Settings: `--projects` / `THREAD_INDEX_PROJECTS` (transcript roots), `--db` / `T
 
 ## Safety notes
 
-- **Agents run with real access.** Without `allowed_tools`, Claude Code runs with `--dangerously-skip-permissions` and Copilot with `--allow-all-tools`, inside `cwd`. The work jail limits *where*; use `allowed_tools` (e.g. `["Read", "Grep"]`), `mode="plan"` or `mode="review"` for read-only work, and review diffs before merging.
+- **Agents run with real access.** Without `allowed_tools`, Claude Code runs with `--dangerously-skip-permissions` and Copilot with `--allow-all-tools`, inside `cwd`. The work jail limits *where*; use `allowed_tools` (e.g. `["Read", "Grep"]`) for read-only work and review diffs before merging. `mode="plan"` and `mode="review"` only *instruct* the agent not to change files; they do not restrict its tools. A resumed turn keeps the thread's `allowed_tools`, budget, system prompt and mode.
 - **Keep the roots narrow.** A project folder, not your home directory.
+- **OpenCode is outside the jail.** It runs inside the `opencode serve` process, in that server's own directory; the forge checks `cwd` and names it in the prompt but cannot confine the agent to it, and a forge timeout does not stop work the server has already started. Start `opencode serve` inside a work root.
 - **Subscriptions, not keys.** Profiles refuse API-key logins. Nothing in the forge reads or prints a key.
 - **The ledger and logs hold prompts and output.** They stay in your state directory; treat them like your shell history.
 - **Admission and job objects protect the machine, not the code.** They stop a job from starting on a starved machine and clean up orphans. They don't review what an agent wrote.

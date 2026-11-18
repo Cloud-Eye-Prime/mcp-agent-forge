@@ -48,7 +48,11 @@ A rewrite around what long-running use taught. The server is now a package
 ### Changed
 - Dependency: the official `mcp` SDK (`mcp>=1.10`) replaces `fastmcp`.
 - `forge_dispatch`, `forge_run`, `forge_dispatch_plan`: `cwd` is now
-  required and must be inside `FORGE_WORK_ROOTS`; agents run in `cwd`.
+  required and must be inside `FORGE_WORK_ROOTS`; Claude Code and Copilot run
+  in `cwd`. OpenCode runs in its own server's directory and is not confined
+  by the jail (see the README).
+- Claude Code receives the task on stdin, not in argv (a task starting with
+  "-" was parsed as an option; Windows caps argv near 32k characters).
 - `forge_status` returns the final answer by default; `raw=True` returns the
   full captured output.
 - Default timeout is 1200 s (ceiling 1800 s; 3600 s for multi-turn jobs).
