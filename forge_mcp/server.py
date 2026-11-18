@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from . import __version__, hand_report, jobs, ledger, profiles, runner
-from .jail import work_roots
+from .jail import jail_work_dir, work_roots
 from .models import EFFORT_LEVELS, aliases
 from .plan import BoundedPlan
 
@@ -351,8 +351,12 @@ async def forge_hand_report(branch: str, repo: str = "", base: str = "", cwd: st
         cwd: a checkout of the repo (used only to read its origin remote).
     """
     try:
+        checkout = jail_work_dir(cwd) if cwd else None
+    except ValueError as exc:
+        return _json({"success": False, "error": str(exc)})
+    try:
         report = await asyncio.to_thread(hand_report.branch_report, branch, repo or None,
-                                         base or None, cwd or None)
+                                         base or None, checkout)
     except hand_report.CannotLook as exc:
         return _json({"success": False, "could_not_look": True, "error": str(exc),
                       "note": "this is not a report that the agent did nothing"})

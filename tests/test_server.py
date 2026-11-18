@@ -88,3 +88,8 @@ def test_hand_report_says_could_not_look_instead_of_no_work(monkeypatch):
     monkeypatch.setattr(hand_report, "branch_report", boom)
     out = _call(server.forge_hand_report("some-branch", repo="o/r"))
     assert out["could_not_look"] is True and "not a report" in out["note"]
+
+
+def test_hand_report_cwd_is_jailed(forge_env):
+    out = _call(server.forge_hand_report("b", cwd=str(forge_env["tmp"])))
+    assert out["success"] is False and "outside the work jail" in out["error"]

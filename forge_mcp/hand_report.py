@@ -49,6 +49,18 @@ _PASSED = re.compile(r"\b(\d+)\s+passed\b", re.I)
 _FAILED = re.compile(r"\b(\d+)\s+(?:failed|error)", re.I)
 
 
+#: What may be interpolated into a gh api path: owner/name, and a branch name
+#: without "..", spaces, query or fragment characters.
+_SLUG = re.compile(r"^[\w.-]+/[\w.-]+$")
+_BRANCH = re.compile(r"^[\w][\w./-]*$")
+_USERINFO = re.compile(r"(://)[^/@\s]+@")
+
+
+def _redact(url: str) -> str:
+    """A remote URL without any user:password@ part."""
+    return _USERINFO.sub(lambda m: m.group(1) + "<hidden>@", url)
+
+
 class CannotLook(RuntimeError):
     """The report could not be produced. Distinct from "the branch has
     nothing in it" -- conflating those is the whole defect."""
@@ -71,7 +83,10 @@ def resolve_repo(explicit: Optional[str] = None,
     origin remote. Refuses rather than guessing a default -- reporting on
     the wrong repository is worse than reporting nothing."""
     if explicit:
-        return explicit.strip()
+        slug = explicit.strip()
+        if not _SLUG.match(slug):
+            raise CannotLook("repo must be owner/name, got %r" % slug)
+        return slug
     try:
         proc = subprocess.run(["git", "remote", "get-url", "origin"],
                               capture_output=True, text=True, timeout=60,
@@ -85,7 +100,7 @@ def resolve_repo(explicit: Optional[str] = None,
     url = (proc.stdout or "").strip()
     m = re.search(r"github\.com[:/]+([^/]+/[^/]+?)(?:\.git)?/?$", url)
     if not m:
-        raise CannotLook("origin is not a github remote: %s" % url)
+        raise CannotLook("origin is not a github remote: %s" % _redact(url))
     return m.group(1)
 
 
@@ -123,6 +138,8 @@ def branch_report(branch: str, repo: Optional[str] = None,
     name = (branch or "").strip()
     if not name:
         raise CannotLook("no branch given")
+    if not _BRANCH.match(name) or ".." in name:
+        raise CannotLook("not a plain branch name: %r" % name)
 
     # DOES THE REPOSITORY EXIST? GitHub answers 404 for "no such repo" AND
     # for "no such branch", and collapsing them is the exact confusion this

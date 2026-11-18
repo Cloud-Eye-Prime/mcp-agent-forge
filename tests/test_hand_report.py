@@ -129,3 +129,21 @@ def test_the_cli_exit_code_separates_could_not_look_from_no_branch(gh, capsys):
     assert "COULD NOT LOOK" in capsys.readouterr().err
     gh([REPO_OK, ("branches/", NOT_FOUND)])
     assert H.main(["b", "--repo", REPO]) == 1
+
+
+def test_repo_and_branch_are_validated_before_reaching_gh(gh):
+    gh([])  # any gh call would fail the test
+    with pytest.raises(H.CannotLook, match="owner/name"):
+        H.branch_report("b", repo="a/b/../../user")
+    with pytest.raises(H.CannotLook, match="plain branch"):
+        H.branch_report("x/../../../user", repo=REPO)
+    with pytest.raises(H.CannotLook, match="plain branch"):
+        H.branch_report("-x", repo=REPO)
+
+
+def test_a_non_github_remote_is_reported_without_its_credentials(monkeypatch):
+    monkeypatch.setattr(H.subprocess, "run",
+                        lambda *a, **k: _Proc(0, "https://someone:hunter2@git.example/o/r.git"))
+    with pytest.raises(H.CannotLook) as err:
+        H.resolve_repo(None)
+    assert "hunter2" not in str(err.value) and "<hidden>@" in str(err.value)
