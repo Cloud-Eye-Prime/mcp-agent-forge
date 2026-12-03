@@ -182,6 +182,10 @@ On a long project, requests fall out of view: never done, done narrower than ask
 
 [docs/ANTI_DRIFT_LOOP.md](docs/ANTI_DRIFT_LOOP.md) runs zikr and the auditor together under Claude Code's `/loop`. On each tick the orchestrator returns to your words at the four moments and checks its jobs; at each stage boundary it runs a fresh audit and acts on HIGH findings first. The guide includes a worked `/loop` prompt, wake cadence advice, and a stop rule.
 
+## The project map
+
+[docs/PROJECT_MAP.md](docs/PROJECT_MAP.md) describes a third anti-drift reference beside zikr and the auditor: one short card per major part of the project (what it does, what it can do now with evidence, its build path), rung status derived from git rather than typed, a page that rebuilds itself from the cards and the git history, visible staleness, and a scheduled read-only fidelity check that zikr and the auditor read.
+
 ## Configuration reference
 
 | Variable | Purpose |

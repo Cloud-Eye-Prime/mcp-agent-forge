@@ -72,6 +72,10 @@ Query the index:
   paste history into every prompt, and don't feed the index's contents to
   other systems or people on your own initiative. The index serves recall
   inside the conversation it came from.
+- **Check the map for the work itself.** If the project keeps a project map
+  (one card per major part; see docs/PROJECT_MAP.md), open the card for
+  the part you are about to work on, trust only the rung statuses git
+  derives, and read the latest fidelity report after a compaction.
 - **Don't coach the record.** Report what was said, including when it cuts
   against your current plan. The point is the human's actual words, not
   the ones that would be convenient.

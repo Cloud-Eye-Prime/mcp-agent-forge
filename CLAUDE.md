@@ -15,6 +15,7 @@ This is MCP Agent Forge -- an MCP server that dispatches AI coding agents.
 - `skills/zikr/SKILL.md` -- the recall practice that uses the index.
 - `skills/auditor/SKILL.md` -- how to set up a read-only queue auditor.
 - `docs/ANTI_DRIFT_LOOP.md` -- zikr and the auditor in tandem with /loop.
+- `docs/PROJECT_MAP.md` -- the project map method: one card per head, derived status, a nightly fidelity check.
 - `tests/` -- pytest suite; `tests/test_scrub.py` keeps personal data out of the repo.
 
 ## Rules
