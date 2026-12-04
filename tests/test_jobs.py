@@ -170,7 +170,7 @@ def test_list_jobs_counts(forge_env, healthy, fake_claude):
 def test_multi_turn_names_a_session_and_resume_continues_it(forge_env, healthy, fake_claude):
     first = _run(_dispatch_and_wait(_req(forge_env, multi_turn=True, label="feature x", model="haiku")))
     assert first["session_id"]
-    second = _run(_resume_and_wait(first["job_id"], "now add docs"))
+    second = _run(_resume_and_wait(first["job_id"], "now add docs to the new module"))
     assert second["success"] and second["turn"] == 2 and second["label"] == "feature x #2"
     assert second["resumed_session_id"] == first["session_id"]
     calls = _argv(fake_claude)
@@ -182,19 +182,19 @@ def test_multi_turn_names_a_session_and_resume_continues_it(forge_env, healthy, 
 
 def test_resume_survives_a_restart_and_counts_turns(forge_env, healthy, fake_claude):
     first = _run(_dispatch_and_wait(_req(forge_env, multi_turn=True, label="thread")))
-    second = _run(_resume_and_wait(first["job_id"], "phase 2"))
+    second = _run(_resume_and_wait(first["job_id"], "phase 2: add the tests we discussed"))
     jobs.JOBS.clear()
-    third = _run(_resume_and_wait(second["job_id"], "phase 3"))
+    third = _run(_resume_and_wait(second["job_id"], "phase 3: update the changelog now"))
     assert third["session_found_in"] == "ledger" and third["label"] == "thread #3"
 
 
 def test_resume_refuses_a_one_shot_job_and_a_contradicting_profile(forge_env, healthy, fake_claude):
     one_shot = _run(_dispatch_and_wait(_req(forge_env)))
-    assert "multi_turn=True" in _run(_resume_and_wait(one_shot["job_id"], "more"))["error"]
+    assert "multi_turn=True" in _run(_resume_and_wait(one_shot["job_id"], "more: also cover the error paths"))["error"]
     threaded = _run(_dispatch_and_wait(_req(forge_env, multi_turn=True)))
-    refused = _run(_resume_and_wait(threaded["job_id"], "more", profile="other"))
+    refused = _run(_resume_and_wait(threaded["job_id"], "more: also cover the error paths", profile="other"))
     assert refused["success"] is False and "refusing to resume" in refused["error"]
-    accepted = _run(_resume_and_wait(threaded["job_id"], "more", profile="DEFAULT"))
+    accepted = _run(_resume_and_wait(threaded["job_id"], "more: also cover the error paths", profile="DEFAULT"))
     assert accepted["success"]
 
 
@@ -244,7 +244,7 @@ def test_a_restricted_thread_stays_restricted_when_resumed(forge_env, healthy, f
                                          allowed_tools=["Read", "Grep"], max_budget_usd=1.5,
                                          append_system_prompt="be terse")))
     jobs.JOBS.clear()  # the restriction must survive a restart, i.e. come from the ledger
-    second = _run(_resume_and_wait(first["job_id"], "look again"))
+    second = _run(_resume_and_wait(first["job_id"], "look again at the last change"))
     assert second["success"]
     argv = _argv(fake_claude)[1]["argv"]
     assert "--dangerously-skip-permissions" not in argv
@@ -260,7 +260,7 @@ def test_a_thread_cannot_be_resumed_while_a_turn_is_running(forge_env, healthy, 
 
     async def go():
         first = await jobs.dispatch(_req(forge_env, multi_turn=True))
-        refused = await jobs.resume(first["job_id"], "too soon")
+        refused = await jobs.resume(first["job_id"], "too soon: this turn is running")
         await jobs.wait_for(first["job_id"], 60)
         return refused
     refused = _run(go())
@@ -288,3 +288,11 @@ def test_a_cancelled_run_kills_the_agent(tmp_path):
     before = marker.read_text()
     time.sleep(0.6)
     assert marker.read_text() == before  # nothing is writing any more
+
+
+@pytest.mark.parametrize("prompt", ["", "ok", "continue", "  Test  ", "too short"])
+def test_a_placeholder_resume_prompt_is_refused(forge_env, healthy, fake_claude, prompt):
+    first = _run(_dispatch_and_wait(_req(forge_env, multi_turn=True)))
+    refused = _run(jobs.resume(first["job_id"], prompt))
+    assert refused["success"] is False and refused["status"] == "refused_resume_prompt"
+    assert len(_argv(fake_claude)) == 1  # nothing was started for it

@@ -450,6 +450,11 @@ def list_jobs() -> Dict[str, Any]:
 
 # --------------------------------------------------------------------------- resume and sessions
 
+#: A resumed turn needs a real instruction: "ok" or "continue" is almost always a slip
+#: (a scripted call with an empty variable) and still starts and bills a full turn.
+MIN_RESUME_PROMPT = 20
+PLACEHOLDER_PROMPTS = frozenset({"noop", "continue", "test", "ok", "x"})
+
 #: A thread's name is capped so the shown label stays one line.
 BASE_LABEL_MAX = 80
 
@@ -510,6 +515,10 @@ async def resume(job_id: str, prompt: str, timeout: int = runner.DEFAULT_TIMEOUT
     contradicts the record is refused -- resuming elsewhere finds nothing, or
     starts a new session on the wrong subscription and looks like it worked.
     """
+    if len(prompt.strip()) < MIN_RESUME_PROMPT or prompt.strip().lower() in PLACEHOLDER_PROMPTS:
+        return {"success": False, "status": "refused_resume_prompt", "error": (
+            "resume refused: give a meaningful instruction of at least %d characters, not a "
+            "placeholder. A resumed turn is billed like any other." % MIN_RESUME_PROMPT)}
     record = find_job_record(job_id)
     if not record:
         return {"success": False, "error": (
