@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import shutil
+from contextlib import asynccontextmanager
 from typing import Any, List, Optional
 
 from mcp.server.fastmcp import FastMCP
@@ -22,8 +23,17 @@ from .jail import jail_work_dir, work_roots
 from .models import EFFORT_LEVELS, aliases
 from .plan import BoundedPlan
 
+@asynccontextmanager
+async def _lifespan(_server: FastMCP):
+    try:
+        yield
+    finally:
+        await jobs.abandon_waiting()
+
+
 mcp = FastMCP(
     "agent-forge",
+    lifespan=_lifespan,
     instructions=(
         "Dispatch AI coding agents (Claude Code, GitHub Copilot CLI, OpenCode) as background "
         "jobs. forge_dispatch returns a job_id at once; poll forge_status. Use multi_turn=True "
@@ -43,13 +53,13 @@ def _json(obj: Any) -> str:
 def _request(agent: str, task: str, cwd: str, mode: str, profile: str, model: str, effort: str,
              multi_turn: bool, timeout: int, label: str, append_system_prompt: str,
              max_budget_usd: Optional[float], allowed_tools: Optional[List[str]],
-             admission_override: bool, plan: Optional[dict] = None) -> jobs.DispatchRequest:
+             admission_override: bool, plan: Optional[dict] = None, wait_s: int = 0) -> jobs.DispatchRequest:
     return jobs.DispatchRequest(
         prompt=task, cwd=cwd, agent=agent, mode=mode, profile=profile or None,
         model=model or None, effort=effort or None, multi_turn=multi_turn, timeout=timeout,
         label=label or None, append_system_prompt=append_system_prompt or None,
         max_budget_usd=max_budget_usd, allowed_tools=allowed_tools,
-        admission_override=admission_override, plan=plan)
+        admission_override=admission_override, plan=plan, wait_s=wait_s)
 
 
 @mcp.tool(annotations=_READ)
@@ -120,6 +130,7 @@ async def forge_dispatch(
     max_budget_usd: Optional[float] = None,
     allowed_tools: Optional[List[str]] = None,
     admission_override: bool = False,
+    wait_s: int = 0,
 ) -> str:
     """Start a coding agent in the background and return a job_id immediately.
 
@@ -144,9 +155,13 @@ async def forge_dispatch(
         allowed_tools: tool allowlist, e.g. ["Read", "Grep"] for a read-only review.
             Default: all tools.
         admission_override: start even if the resource guard (RAM/CPU/battery) refuses.
+        wait_s: if the guard refuses, wait up to this many seconds (max 900) IN THE
+            BACKGROUND and start when it passes. The call still returns at once, with
+            status waiting_admission; poll forge_status. Default 0 = refuse at once.
     """
     req = _request(agent, task, cwd, mode, profile, model, effort, multi_turn, timeout, label,
-                   append_system_prompt, max_budget_usd, allowed_tools, admission_override)
+                   append_system_prompt, max_budget_usd, allowed_tools, admission_override,
+                   wait_s=wait_s)
     return _json(await jobs.dispatch(req))
 
 
@@ -287,6 +302,7 @@ async def forge_resume(
     effort: str = "",
     profile: str = "",
     admission_override: bool = False,
+    wait_s: int = 0,
 ) -> str:
     """Continue a multi_turn claude_code job with its context intact. Returns a new job_id.
 
@@ -301,9 +317,11 @@ async def forge_resume(
         model / effort: overrides for this turn only (model is inherited by default).
         profile: optional assertion; refused if it differs from the profile the job ran on.
         admission_override: start even if the resource guard refuses.
+        wait_s: wait in the background up to this many seconds for the guard (see forge_dispatch).
     """
     return _json(await jobs.resume(job_id, prompt, timeout=timeout, model=model, effort=effort,
-                                   profile=profile, admission_override=admission_override))
+                                   profile=profile, admission_override=admission_override,
+                                   wait_s=wait_s))
 
 
 @mcp.tool(annotations=_READ)

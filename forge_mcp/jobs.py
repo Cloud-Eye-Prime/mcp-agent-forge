@@ -32,7 +32,15 @@ MAX_PROMPT = 50_000
 MAX_JOB_HISTORY = 50
 #: Copilot takes the task in argv; Windows caps a command line at 32,767 chars.
 COPILOT_WINDOWS_MAX = 30_000
-TERMINAL = ("completed", "failed", "timeout", "cancelled")
+TERMINAL = ("completed", "failed", "timeout", "cancelled", "refused_admission",
+            "abandoned_waiting")
+#: Not finished, not yet running: the job is waiting for the resource guard to pass.
+WAITING = "waiting_admission"
+#: The longest a dispatch may wait in the background for the guard; and how often it re-checks.
+MAX_ADMISSION_WAIT = 900
+ADMISSION_POLL_S = 30.0
+_clock = time.monotonic  # tests replace these two to run a wait without waiting
+_sleep = asyncio.sleep
 
 #: Prefix that each mode puts in front of the task.
 MODE_PREFIX = {
@@ -76,6 +84,7 @@ class DispatchRequest:
     max_budget_usd: Optional[float] = None
     allowed_tools: Optional[List[str]] = None
     admission_override: bool = False
+    wait_s: int = 0
     plan: Optional[Dict[str, Any]] = None
     config_dir: Optional[str] = field(default=None, repr=False)
 
@@ -106,6 +115,12 @@ class DispatchRequest:
                              % (timeout, runner.MIN_TIMEOUT, ceiling, extra))
         if resumable and agent != "claude_code":
             raise ValueError("multi_turn and resume are claude_code only")
+        try:
+            wait_s = int(self.wait_s or 0)
+        except (TypeError, ValueError):
+            raise ValueError("wait_s must be a whole number of seconds")
+        if not 0 <= wait_s <= MAX_ADMISSION_WAIT:
+            raise ValueError("wait_s %d is outside 0-%d s" % (wait_s, MAX_ADMISSION_WAIT))
         effort = normalise_effort(self.effort)
         budget = self.max_budget_usd
         if budget is not None and not (0.01 <= float(budget) <= 50.0):
@@ -117,7 +132,7 @@ class DispatchRequest:
                 raise ValueError(err)
         elif self.profile and self.profile.strip():
             raise ValueError("profile applies to claude_code only")
-        return replace(self, prompt=prompt, agent=agent, mode=mode, cwd=cwd, timeout=timeout,
+        return replace(self, prompt=prompt, agent=agent, mode=mode, cwd=cwd, timeout=timeout, wait_s=wait_s,
                        effort=effort, profile=profile, config_dir=config_dir,
                        allowed_tools=[t for t in (self.allowed_tools or []) if t and t.strip()] or None)
 
@@ -131,19 +146,20 @@ class DispatchRequest:
 
 def _prune() -> None:
     """Keep the newest MAX_JOB_HISTORY finished jobs; running jobs are never pruned."""
-    done = [(jid, j) for jid, j in JOBS.items() if j["status"] not in ("running",)]
+    done = [(jid, j) for jid, j in JOBS.items() if j["status"] not in ("running", WAITING)]
     if len(done) > MAX_JOB_HISTORY:
         done.sort(key=lambda x: x[1]["start_time"])
         for jid, _ in done[:len(done) - MAX_JOB_HISTORY]:
             del JOBS[jid]
 
 
-def _new_job(req: DispatchRequest) -> Tuple[str, Dict[str, Any]]:
+def _new_job(req: DispatchRequest, status: str = "running") -> Tuple[str, Dict[str, Any]]:
     job_id = "forge-%s" % uuid.uuid4().hex[:8]
     label = (req.label or req.prompt[:80]).strip()
     job = {
         "job_id": job_id,
-        "status": "running",
+        "status": status,
+        "started": status == "running",
         "agent": req.agent,
         "mode": req.mode,
         "profile": req.profile,
@@ -189,29 +205,111 @@ async def dispatch(req: DispatchRequest, base_label: Optional[str] = None,
     except ValueError as exc:
         return {"success": False, "status": "refused", "error": str(exc)}
     gate = admission.admit(req.admission_override)
-    if not gate["ok"]:
+    waiting = not gate["ok"]
+    if waiting and not req.wait_s:
         return admission.refusal(gate, req.agent)
-    job_id, job = _new_job(req)
+    job_id, job = _new_job(req, WAITING if waiting else "running")
     if base_label:
         job["base_label"] = base_label
         job["turn"] = turn
         job["label"] = thread_label(base_label, turn)
-    job["task"] = asyncio.ensure_future(_worker(job_id, req))
-    return {
+    if waiting:
+        job.update(wait_s=req.wait_s, waited_s=0.0, readings=gate["readings"],
+                   thresholds=gate["thresholds"])
+        job["task"] = asyncio.ensure_future(_wait_then_run(job_id, req, _clock()))
+    else:
+        job["task"] = asyncio.ensure_future(_worker(job_id, req))
+    out = {
         "success": True,
         "job_id": job_id,
-        "status": "dispatched",
+        "status": WAITING if waiting else "dispatched",
         "agent": req.agent,
         "mode": req.mode,
         "profile": req.profile,
         "label": job["label"],
         "session_id": job["session_id"],
         "bounded": job["bounded"],
-        "admission": admission.summary(gate),
-        "message": ("Running in the background. Poll with forge_status('%s')%s."
-                    % (job_id, "; continue it with forge_resume('%s', ...)" % job_id
-                       if job["session_id"] else "")),
     }
+    if waiting:
+        out.update(readings=gate["readings"], thresholds=gate["thresholds"], wait_s=req.wait_s,
+                   message=("Waiting in the background for the resource guard (up to %d s): %s. "
+                            "Poll forge_status('%s')." % (req.wait_s, gate["reason"], job_id)))
+    else:
+        out.update(admission=admission.summary(gate),
+                   message=("Running in the background. Poll with forge_status('%s')%s."
+                            % (job_id, "; continue it with forge_resume('%s', ...)" % job_id
+                               if job["session_id"] else "")))
+    return out
+
+
+# --------------------------------------------------------------------------- waiting for admission
+
+_lock: Optional[asyncio.Lock] = None
+_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _admission_lock() -> asyncio.Lock:
+    """One lock per event loop, so waiters re-check and start one at a time: two of them must
+    not both read the same free memory and both start on it."""
+    global _lock, _lock_loop
+    loop = asyncio.get_running_loop()
+    if _lock_loop is not loop:
+        _lock, _lock_loop = asyncio.Lock(), loop
+    return _lock
+
+
+def _end_waiting(job: Dict[str, Any], status: str, reason: str) -> None:
+    if job.get("status") != WAITING:
+        return
+    job["status"] = status
+    job["stderr"] = reason
+    job["end_time"] = time.time()
+    job["elapsed_seconds"] = round(job["end_time"] - job["start_time"], 1)
+    _prune()
+
+
+async def _wait_then_run(job_id: str, req: DispatchRequest, started_at: float) -> None:
+    """Re-check the guard until it passes or wait_s has gone, then run (or end) the job.
+
+    The deadline is measured on a monotonic clock and wins over a late pass, so a job never
+    starts after the time the caller allowed.
+    """
+    job = JOBS[job_id]
+    try:
+        while job["status"] == WAITING:
+            waited = min(req.wait_s, max(0.0, _clock() - started_at))
+            job["waited_s"] = round(waited, 1)
+            if waited >= req.wait_s:
+                _end_waiting(job, "refused_admission", "not started: the resource guard did "
+                             "not pass within %d s" % req.wait_s)
+                return
+            await _sleep(min(ADMISSION_POLL_S, req.wait_s - waited))
+            async with _admission_lock():
+                if _clock() - started_at >= req.wait_s:
+                    continue
+                gate = admission.admit(req.admission_override)
+                job["readings"], job["thresholds"] = gate["readings"], gate["thresholds"]
+                if gate["ok"]:
+                    job.update(status="running", started=True, start_time=time.time(),
+                               admission=admission.summary(gate))
+    except asyncio.CancelledError:
+        _end_waiting(job, "cancelled", "the admission wait was cancelled")
+        raise
+    await _worker(job_id, req)
+
+
+async def abandon_waiting() -> None:
+    """At shutdown: end every job still waiting, so none is left 'waiting' for good."""
+    tasks = []
+    for job in list(JOBS.values()):
+        if job.get("status") == WAITING:
+            _end_waiting(job, "abandoned_waiting", "the server shut down while the job waited")
+            task = job.get("task")
+            if task is not None and not task.done():
+                task.cancel()
+                tasks.append(task)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # --------------------------------------------------------------------------- the worker
@@ -402,6 +500,12 @@ def job_status(job_id: str, tail_chars: int = 2000, raw: bool = False) -> Dict[s
         "session_id": job.get("session_id"),
     }
     cap = max(1, int(tail_chars))
+    if job["status"] == WAITING:
+        out.update(readings=job.get("readings"), thresholds=job.get("thresholds"),
+                   waited_s=job.get("waited_s", 0), wait_s=job.get("wait_s"),
+                   elapsed_seconds=round(time.time() - job["start_time"], 1),
+                   message="Waiting for the resource guard to pass. Poll again later.")
+        return out
     if running:
         tail = ""
         try:
@@ -442,8 +546,10 @@ def list_jobs() -> Dict[str, Any]:
     return {
         "total": len(jobs),
         "running": sum(1 for j in jobs if j["status"] == "running"),
+        "waiting": sum(1 for j in jobs if j["status"] == WAITING),
         "completed": sum(1 for j in jobs if j["status"] == "completed"),
-        "failed": sum(1 for j in jobs if j["status"] in ("failed", "timeout", "cancelled")),
+        "failed": sum(1 for j in jobs if j["status"] in ("failed", "timeout", "cancelled",
+                                                   "refused_admission", "abandoned_waiting")),
         "jobs": jobs,
     }
 
@@ -507,7 +613,7 @@ def find_job_record(job_id: str) -> Optional[Dict[str, Any]]:
 
 async def resume(job_id: str, prompt: str, timeout: int = runner.DEFAULT_TIMEOUT,
                  model: str = "", effort: str = "", profile: str = "",
-                 admission_override: bool = False) -> Dict[str, Any]:
+                 admission_override: bool = False, wait_s: int = 0) -> Dict[str, Any]:
     """Continue a multi_turn claude_code job with its context intact.
 
     The profile is NOT a choice here: a session lives inside one config home,
@@ -530,12 +636,18 @@ async def resume(job_id: str, prompt: str, timeout: int = runner.DEFAULT_TIMEOUT
         return {"success": False, "error": (
             "job %r ran on profile %r; refusing to resume it as %r. A session lives in one "
             "config home." % (job_id, recorded, profile))}
-    busy = [jid for jid, j in JOBS.items()
-             if j.get("session_id") == record["session_id"] and j.get("status") == "running"]
+    busy = [(jid, j["status"]) for jid, j in JOBS.items()
+            if j.get("session_id") == record["session_id"] and j.get("status") in ("running", WAITING)]
     if busy:
-        return {"success": False, "error": (
-            "the thread is still running as %s; wait for it to finish (forge_status) before "
-            "resuming -- two turns at once would write one session." % busy[0])}
+        return {"success": False, "status": "refused_resume_busy", "error": (
+            "the thread is still %s as %s; wait for it to finish (forge_status) before "
+            "resuming -- two turns at once would write one session."
+            % ("waiting for admission" if busy[0][1] == WAITING else "running", busy[0][0]))}
+    live = JOBS.get(job_id)
+    if live is not None and live.get("started") is False:
+        return {"success": False, "status": "refused_resume_not_started", "error": (
+            "job %r never started (its status is %s), so there is no session to resume; "
+            "dispatch it again" % (job_id, live["status"]))}
     if not record.get("working_directory"):
         return {"success": False, "error": "job %r has no working directory on record; dispatch "
                                            "a fresh job instead" % job_id}
@@ -545,7 +657,7 @@ async def resume(job_id: str, prompt: str, timeout: int = runner.DEFAULT_TIMEOUT
                           model=(model or record.get("model") or None),
                           effort=effort or None, resume_session_id=record["session_id"],
                           timeout=timeout, admission_override=admission_override,
-                          allowed_tools=record.get("allowed_tools") or None,
+                          wait_s=wait_s, allowed_tools=record.get("allowed_tools") or None,
                           max_budget_usd=record.get("max_budget_usd"),
                           append_system_prompt=record.get("append_system_prompt") or None)
     result = await dispatch(req, base_label=base, turn=prev_turn + 1)
