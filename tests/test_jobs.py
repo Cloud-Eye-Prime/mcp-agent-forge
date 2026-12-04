@@ -290,7 +290,7 @@ def test_a_cancelled_run_kills_the_agent(tmp_path):
     assert marker.read_text() == before  # nothing is writing any more
 
 
-@pytest.mark.parametrize("prompt", ["", "ok", "continue", "  Test  ", "too short"])
+@pytest.mark.parametrize("prompt", ["", "ok", "continue", "  Test  ", "go on"])
 def test_a_placeholder_resume_prompt_is_refused(forge_env, healthy, fake_claude, prompt):
     first = _run(_dispatch_and_wait(_req(forge_env, multi_turn=True)))
     refused = _run(jobs.resume(first["job_id"], prompt))

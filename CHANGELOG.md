@@ -10,7 +10,7 @@
   wait or a server shutdown ends the job. Default 0 keeps today's behaviour.
 
 ### Changed
-- **Resume refuses a placeholder prompt.** Under 20 characters, or `ok`,
+- **Behaviour change: resume refuses a placeholder prompt.** Under 8 characters, or `ok`,
   `continue`, `test`, `noop`, `x`, is refused before anything starts.
 - **Resume refuses a thread whose turn is waiting**, and a job that never
   started (it has no session).

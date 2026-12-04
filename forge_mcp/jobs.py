@@ -558,7 +558,7 @@ def list_jobs() -> Dict[str, Any]:
 
 #: A resumed turn needs a real instruction: "ok" or "continue" is almost always a slip
 #: (a scripted call with an empty variable) and still starts and bills a full turn.
-MIN_RESUME_PROMPT = 20
+MIN_RESUME_PROMPT = 8
 PLACEHOLDER_PROMPTS = frozenset({"noop", "continue", "test", "ok", "x"})
 
 #: A thread's name is capped so the shown label stays one line.
