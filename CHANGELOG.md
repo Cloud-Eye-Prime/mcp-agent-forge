@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`wait_s` on `forge_dispatch` and `forge_resume`.** A start the resource
+  guard refuses can wait in the background (up to 900 s) instead of bouncing.
+  The call returns at once with `waiting_admission`; the guard is re-checked
+  every 30 s under a lock; the deadline wins over a late pass; a cancelled
+  wait or a server shutdown ends the job. Default 0 keeps today's behaviour.
+
+### Changed
+- **Resume refuses a placeholder prompt.** Under 20 characters, or `ok`,
+  `continue`, `test`, `noop`, `x`, is refused before anything starts.
+- **Resume refuses a thread whose turn is waiting**, and a job that never
+  started (it has no session).
+
+### Fixed
+- **A git or auth check can no longer hang a call.** The remote lookup in
+  `forge_hand_report` runs git with `core.fsmonitor` off, no optional locks
+  and stdin closed; a repo that enables the fsmonitor daemon used to keep the
+  captured pipes open past the timeout. `gh` and `claude auth status` also
+  run with stdin closed.
+
 ## 3.0.1
 
 Docs only.

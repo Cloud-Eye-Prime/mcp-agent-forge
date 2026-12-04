@@ -70,7 +70,7 @@ Then ask your client to call `forge_agents` to see what is installed and how the
 | `forge_dispatch_plan` | Dispatch with a Bounded Plan. |
 | `forge_hand_report` | Read a delegated agent's work from its git branch, not its own summary. |
 
-`forge_dispatch` arguments: `agent` (`claude_code`, `copilot`, `opencode`), `task`, `cwd`, and optionally `mode` (`execute`, `plan`, `review`, `validate`), `profile`, `model`, `effort`, `multi_turn`, `timeout` (30-1800 s; up to 3600 with `multi_turn`), `label`, `append_system_prompt`, `max_budget_usd`, `allowed_tools`, `admission_override`. Every tool returns JSON.
+`forge_dispatch` arguments: `agent` (`claude_code`, `copilot`, `opencode`), `task`, `cwd`, and optionally `mode` (`execute`, `plan`, `review`, `validate`), `profile`, `model`, `effort`, `multi_turn`, `timeout` (30-1800 s; up to 3600 with `multi_turn`), `label`, `append_system_prompt`, `max_budget_usd`, `allowed_tools`, `admission_override`, `wait_s`. Every tool returns JSON.
 
 ## Sessions: multi_turn and resume
 
@@ -128,7 +128,7 @@ A new job is refused, with nothing started, while:
 | CPU, ~5 min average | over the limit | `FORGE_MAX_CPU_PCT` (85) |
 | Battery, when discharging | under the limit | `FORGE_BATTERY_MIN_PCT` (30) |
 
-Readings come from Win32 calls on Windows and `/proc` and `/sys` on Linux; elsewhere they are reported as unmeasured. A probe that fails never blocks work: the job starts and the result says what was unmeasured. Pass `admission_override=True` to start anyway; the result says it was overridden.
+Readings come from Win32 calls on Windows and `/proc` and `/sys` on Linux; elsewhere they are reported as unmeasured. A probe that fails never blocks work: the job starts and the result says what was unmeasured. Pass `admission_override=True` to start anyway; the result says it was overridden. Or pass `wait_s` (up to 900): a refused start then waits in the background as `waiting_admission`, the call still returns at once, the same thresholds are re-checked every 30 s, and the job starts when they pass. If they do not pass in time the job ends as `refused_admission`. `wait_s=0` (the default) refuses at once.
 
 ## The work jail
 
