@@ -120,7 +120,8 @@ def resolve_profile(name: Optional[str]) -> Tuple[str, Optional[str], Optional[s
 
 
 def _default_runner(cmd: List[str], env: Dict[str, str], timeout: int) -> Tuple[int, str]:
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env,
+                          stdin=subprocess.DEVNULL)
     return proc.returncode, proc.stdout or ""
 
 

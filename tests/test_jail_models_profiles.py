@@ -194,3 +194,17 @@ def test_the_profile_home_reaches_the_status_check(monkeypatch, tmp_path):
         return 0, json.dumps({"loggedIn": True, "authMethod": "claude.ai"})
     assert profiles.verify_profile("second", ["claude"], runner=run)[0]
     assert seen["dir"] == os.path.abspath(str(home))
+
+
+def test_the_auth_status_check_closes_stdin(monkeypatch):
+    import subprocess
+    from forge_mcp import profiles
+    seen = {}
+
+    class P:
+        returncode, stdout = 0, "{}"
+
+    monkeypatch.setattr(profiles.subprocess, "run",
+                        lambda cmd, **kw: seen.update(kw) or P())
+    profiles._default_runner(["claude", "auth", "status"], {}, 5)
+    assert seen["stdin"] is subprocess.DEVNULL

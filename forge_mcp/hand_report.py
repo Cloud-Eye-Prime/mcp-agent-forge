@@ -66,10 +66,26 @@ class CannotLook(RuntimeError):
     nothing in it" -- conflating those is the whole defect."""
 
 
+def git_command(args: List[str]) -> List[str]:
+    """A read-only git invocation that cannot leave a daemon behind.
+
+    A repo with core.fsmonitor=true makes git start a monitor daemon that
+    inherits the captured pipes. subprocess.run's timeout then kills git but
+    communicate() waits for an EOF the daemon never sends, and the caller
+    hangs far past its timeout. Forcing the setting off, closing stdin and
+    skipping optional locks means a status check never starts or waits on one.
+    """
+    return ["git", "-c", "core.fsmonitor=false"] + list(args)
+
+
+def git_env() -> dict:
+    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+
 def _gh(args: List[str], timeout: int = 90) -> Tuple[int, str, str]:
     try:
         proc = subprocess.run(["gh"] + args, capture_output=True, text=True,
-                              timeout=timeout)
+                              timeout=timeout, stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         raise CannotLook("the GitHub CLI (gh) is not installed or not on PATH")
     except (OSError, subprocess.SubprocessError) as exc:
@@ -88,9 +104,10 @@ def resolve_repo(explicit: Optional[str] = None,
             raise CannotLook("repo must be owner/name, got %r" % slug)
         return slug
     try:
-        proc = subprocess.run(["git", "remote", "get-url", "origin"],
+        proc = subprocess.run(git_command(["remote", "get-url", "origin"]),
                               capture_output=True, text=True, timeout=60,
-                              cwd=cwd or os.getcwd())
+                              cwd=cwd or os.getcwd(), stdin=subprocess.DEVNULL,
+                              env=git_env())
     except (OSError, subprocess.SubprocessError) as exc:
         raise CannotLook("could not read the git remote: %s" % exc)
     if proc.returncode != 0:

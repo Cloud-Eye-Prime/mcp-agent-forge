@@ -147,3 +147,16 @@ def test_a_non_github_remote_is_reported_without_its_credentials(monkeypatch):
     with pytest.raises(H.CannotLook) as err:
         H.resolve_repo(None)
     assert "hunter2" not in str(err.value) and "<hidden>@" in str(err.value)
+
+
+def test_git_checks_never_start_a_monitor_daemon_or_read_stdin(monkeypatch):
+    seen = {}
+
+    def fake(cmd, **kw):
+        seen["cmd"], seen["kw"] = cmd, kw
+        return _Proc(0, "git@github.com:octo/widgets.git\n")
+    monkeypatch.setattr(H.subprocess, "run", fake)
+    H.resolve_repo(None)
+    assert seen["cmd"][:3] == ["git", "-c", "core.fsmonitor=false"]
+    assert seen["kw"]["stdin"] is H.subprocess.DEVNULL
+    assert seen["kw"]["env"]["GIT_OPTIONAL_LOCKS"] == "0"
